@@ -1,11 +1,15 @@
 """Fiche projet : création et édition.
 
 Anti-IDOR (B2) : ``require_projet_ownership`` sur GET ET POST (404 uniforme) ;
-à la création, la collectivité cible doit appartenir au périmètre de
-l'utilisateur (``require_collectivite_ownership``).
+à la création, la collectivité cible doit exister et appartenir au périmètre
+de l'utilisateur (``require_collectivite_ownership``). Seul un administrateur
+peut créer un projet sans collectivité porteuse (``collectivite_id=0``) : pour
+les autres, un tel projet sortirait aussitôt de leur périmètre (orphelin).
 """
 
-from fastapi import APIRouter, Depends, Form, Request
+import logging
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
 
@@ -21,10 +25,27 @@ from app.dependencies import (
     require_projet_ownership,
 )
 from app.repositories.base import ref_ids
-from app.repositories.types import UtilisateurRecord
+from app.repositories.types import DROIT_ADMINISTRATEUR, UtilisateurRecord
 from app.services.types import ProjetForm
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _verifier_collectivite_cible(utilisateur: UtilisateurRecord, collectivite_id: int) -> None:
+    """Création de projet : 404 uniforme si la collectivité porteuse est hors
+    périmètre, inexistante, ou absente pour un non-administrateur."""
+    if not collectivite_id:
+        if utilisateur.get("droits") != DROIT_ADMINISTRATEUR:
+            logger.warning(
+                "PROJET_SANS_COLLECTIVITE refusé à l'utilisateur=%s",
+                utilisateur.get("id", "?"),
+            )
+            raise HTTPException(status_code=404, detail="Page introuvable")
+        return
+    require_collectivite_ownership(utilisateur, collectivite_id)
+    if get_collectivite_repository().get(collectivite_id) is None:
+        raise HTTPException(status_code=404, detail="Page introuvable")
 
 
 @router.get("/projet/nouveau")
@@ -33,8 +54,7 @@ def projet_nouveau(
     collectivite_id: int = 0,
     utilisateur: UtilisateurRecord = Depends(require_editor),
 ):
-    if collectivite_id:
-        require_collectivite_ownership(utilisateur, collectivite_id)
+    _verifier_collectivite_cible(utilisateur, collectivite_id)
     coll_nom = (
         get_collectivite_repository().get_nom(collectivite_id)
         if collectivite_id
@@ -65,30 +85,23 @@ def projet_creer(
     action: str = Form("save"),
     nom: str = Form(""),
     description: str = Form(""),
-    avancement: str = Form(""),
     echelle: str = Form(""),
     mutualisation: str = Form(""),
     soutien: str = Form(""),
     dev_interne: str = Form(""),
-    connectivites: list[int] = Form([]),
-    solutions: list[int] = Form([]),
     contrats: list[int] = Form([]),
     departements: list[int] = Form([]),
 ):
     verify_csrf(request, csrf_token)
-    if collectivite_id:
-        require_collectivite_ownership(utilisateur, collectivite_id)
+    _verifier_collectivite_cible(utilisateur, collectivite_id)
     try:
         formulaire = ProjetForm(
             nom=nom,
             description=description,
-            avancement=avancement,
             echelle=echelle,
             mutualisation=mutualisation,
             soutien=soutien,
             dev_interne=bool(dev_interne),
-            connectivites=connectivites,
-            solutions=solutions,
             contrats=contrats,
             departements=departements,
         )
@@ -154,13 +167,10 @@ def projet_update(
     collectivite_id: int = Form(0),
     nom: str = Form(""),
     description: str = Form(""),
-    avancement: str = Form(""),
     echelle: str = Form(""),
     mutualisation: str = Form(""),
     soutien: str = Form(""),
     dev_interne: str = Form(""),
-    connectivites: list[int] = Form([]),
-    solutions: list[int] = Form([]),
     contrats: list[int] = Form([]),
     departements: list[int] = Form([]),
 ):
@@ -171,13 +181,10 @@ def projet_update(
         formulaire = ProjetForm(
             nom=nom,
             description=description,
-            avancement=avancement,
             echelle=echelle,
             mutualisation=mutualisation,
             soutien=soutien,
             dev_interne=bool(dev_interne),
-            connectivites=connectivites,
-            solutions=solutions,
             contrats=contrats,
             departements=departements,
         )

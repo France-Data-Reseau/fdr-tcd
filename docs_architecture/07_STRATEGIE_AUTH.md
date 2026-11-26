@@ -1,14 +1,20 @@
 # 07. Strategie d'authentification
 
-> Mise a jour : 2026-06-13
+> Mise a jour : 2026-06-13, complétée le 25/11/2026 (SSO seul mode de connexion,
+> durcissements de session).
 > Document de pilotage pour maintenir l'authentification dans sa forme actuelle
 > et encadrer une evolution future sans regression.
 
 ## 1. Etat courant
 
-- Mode unique actif : SSO OIDC.
-- Flux : Authorization Code + PKCE S256.
-- Aucun mode secondaire expose aux utilisateurs.
+- Mode unique actif : SSO OIDC (Keycloak de France Data Réseau).
+- Flux : Authorization Code + PKCE S256, nonce obligatoire.
+- Aucun mode secondaire exposé aux utilisateurs : pas de formulaire d'identifiants ni
+  de `POST /login`, aucun lien de connexion envoyé par email. Les secrets de connexion
+  des utilisateurs sont gérés par l'IdP, jamais par l'application.
+- Pas d'interrupteur de mode : le SSO est actif dès que `OIDC_ISSUER` et
+  `OIDC_CLIENT_ID` sont renseignés, et ces deux variables sont obligatoires en
+  production (refus de démarrer sinon).
 
 ## 2. Pipeline applicatif invariant
 
@@ -35,16 +41,23 @@ Le SSO est operationnel quand ces variables sont coherentes :
 - OIDC_CLIENT_ID
 - OIDC_CLIENT_SECRET (optionnel si client public)
 
-La configuration client IdP doit inclure la callback de l'application.
+La configuration client IdP doit inclure la callback de l'application
+(`<APP_PUBLIC_URL>/auth/callback`). `OIDC_ISSUER` est l'émetteur exact inscrit dans les
+jetons (`iss`, comparaison stricte). Contrôle rapide d'un Keycloak local :
+`scripts/check_sso_keycloak.py` (voir le `README.md`).
 
 ## 4. Garde-fous de securite
 
 - PKCE S256 obligatoire.
 - state/nonce verifies.
-- Validation stricte de l'id_token.
+- Validation stricte de l'id_token (détail du contrôle : `02_AUTHENTIFICATION.md` §3).
 - Refus des emails non verifies.
 - Messages d'erreur non verbeux.
 - En cas d'echec au demarrage du flux SSO : redirection login sans 500.
+- Limite de débit par IP sur `/auth/sso` et `/auth/callback` (20/min, IPv6 par préfixe
+  /64) ; IP réelle du client transmise par nginx-proxy (`FORWARDED_ALLOW_IPS`).
+- Session : durée absolue (12 h par défaut), révocation à la déconnexion (registre sous
+  `/app/data`), déconnexion en POST avec jeton CSRF et `Clear-Site-Data: "cache"`.
 
 ## 5. Evolution future (si demandee)
 
@@ -61,4 +74,5 @@ Si un second mode devait etre reintroduit, il doit respecter ces regles :
 - Lint/typing/tests passent.
 - Le callback OIDC couvre succes + echec.
 - Le mode client public sans secret est teste.
-- Les routes legacy d'auth ne reapparaissent pas.
+- Les routes legacy d'auth ne reapparaissent pas (`POST /login` répond 405, aucun
+  champ d'identifiants sur `/login` : `test_aucune_route_de_connexion_locale`).

@@ -1,11 +1,13 @@
+# Publication de l'image Docker (GHCR). Workflow RÉUTILISABLE : il n'est plus
+# déclenché par un push, mais appelé par ci.yml (job « publication ») APRÈS le
+# succès des contrôles (lint, typage, tests, couverture, tests JavaScript),
+# sur la branche main ou sur une étiquette v*. Le contexte (github.ref,
+# github.sha) est celui du push qui a déclenché la CI : étiquettes d'image
+# inchangées (staging, latest, semver, sha).
 name: Docker Release
 
 on:
-  push:
-    branches:
-      - "main"
-    tags:
-      - "v*.*.*"
+  workflow_call:
 
 permissions:
   contents: read

@@ -15,14 +15,17 @@
         <input type="hidden" name="collectivite_id" value="{{ collectivite_id }}">
 
         {% if partenaires_existants %}
-        <div class="picker-list">
-            {% for p in partenaires_existants %}
-            <li>
-                <input type="radio" id="part_{{ p.id }}" name="partenaire_existant_id" value="{{ p.id }}">
-                <label for="part_{{ p.id }}">{{ p.nom }}{% if grist_field(p, 'roles') %} — {{ grist_field(p, 'roles') }}{% endif %}</label>
-            </li>
-            {% endfor %}
-        </div>
+        <fieldset class="fieldset-neutre picker-groupe">
+            <legend class="visuellement-masque">Partenaire existant à lier au projet</legend>
+            <ul class="picker-list">
+                {% for p in partenaires_existants %}
+                <li>
+                    <input type="radio" id="part_{{ p.id }}" name="partenaire_existant_id" value="{{ p.id }}">
+                    <label for="part_{{ p.id }}">{{ p.nom }}{% if grist_field(p, 'roles') %} — {{ grist_field(p, 'roles') }}{% endif %}</label>
+                </li>
+                {% endfor %}
+            </ul>
+        </fieldset>
 
         <div class="btn-group">
             <button type="submit" name="action" value="retour" class="btn btn-primary">Lier et retourner au projet</button>

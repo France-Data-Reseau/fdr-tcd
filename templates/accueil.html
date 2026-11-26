@@ -6,7 +6,8 @@
     <h2>Sélectionner une collectivité</h2>
 
     <div class="search-box">
-        <input type="text" id="search" placeholder="Rechercher une collectivité..." autocomplete="off">
+        <input type="text" id="search" placeholder="Rechercher une collectivité..." autocomplete="off"
+               aria-label="Rechercher une collectivité" aria-controls="coll-list">
     </div>
 
     <ul class="collectivite-list" id="coll-list">
@@ -33,5 +34,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/accueil.js" defer></script>
+<script src="/static/js/accueil.js?v={{ version_statique() }}" defer></script>
 {% endblock %}

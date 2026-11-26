@@ -12,8 +12,14 @@ def test_fiche_projet_affiche_donnees_liees(client):
     assert "Éclairage intelligent" in page.text   # cas d'usage lié
     assert "Opérateur Réseau" in page.text        # partenaire lié
     assert "CCTP Éclairage" in page.text          # document lié
-    assert "LoRaWAN" in page.text                 # multi-sélection connectivités
-    assert "Emergence" in page.text               # choix configurés (widgetOptions)
+    assert "LoRaWAN" in page.text                 # connectivités compilées
+    assert "Plateforme Hypervision" in page.text  # solutions compilées (usage)
+    assert "Emergence" in page.text               # avancement compilé
+    # Chaque cas d'usage lié ouvre le formulaire de son usage dans le projet
+    assert 'href="/projet/10/usage/20' in page.text
+    # Saisis par usage : plus de champs modifiables sur la fiche projet
+    for champ in ("avancement", "connectivites", "solutions"):
+        assert f'name="{champ}"' not in page.text, champ
 
 
 def test_creation_projet_lie_la_collectivite(client):
@@ -37,10 +43,15 @@ def test_creation_projet_lie_la_collectivite(client):
         r for r in fake.records[TABLE_PROJETS] if r.get("nom") == "Projet Capteurs"
     )
     assert cree["collectivites_porteuses"] == ["L", 5]
-    assert cree["connectivites"] == ["L", 70, 71]
     assert cree["departements"] == ["L", 1]
+    # Saisis par usage désormais : les colonnes historiques ne sont plus écrites
+    assert "connectivites" not in cree
+    assert "avancement" not in cree
     # Formules jamais écrites (piège n°5)
-    for formule in ("themes", "region", "partenaires", "cas_usages"):
+    for formule in ("themes", "region", "partenaires", "cas_usages", "usages",
+                    "connectivites_compilees", "solutions_compilees",
+                    "departements_compiles", "avancement_compile",
+                    "region_compilee"):
         assert formule not in cree
     # Liaison inverse collectivité → projet
     coll = next(r for r in fake.records[TABLE_COLLECTIVITES] if r["id"] == 5)
@@ -80,8 +91,10 @@ def test_modification_projet(client):
     record = next(r for r in fake.records[TABLE_PROJETS] if r["id"] == 10)
     assert record["nom"] == "Projet Lampadaires V2"
     assert record["dev_interne"] is True
-    assert record["solutions"] == ["L", 90]
     assert record["contrats"] == ["L", 80]
+    # Champs saisis par usage : ignorés s'ils sont postés sur la fiche projet
+    assert record["avancement"] == "Emergence"
+    assert "solutions" not in record
 
 
 def test_nom_obligatoire(client):

@@ -15,14 +15,17 @@
         <input type="hidden" name="collectivite_id" value="{{ collectivite_id }}">
 
         {% if programmes_existants %}
-        <div class="picker-list">
-            {% for p in programmes_existants %}
-            <li>
-                <input type="radio" id="prog_{{ p.id }}" name="programme_existant_id" value="{{ p.id }}">
-                <label for="prog_{{ p.id }}">{{ p.nom }}{% if p.echelle %} — {{ p.echelle }}{% endif %}</label>
-            </li>
-            {% endfor %}
-        </div>
+        <fieldset class="fieldset-neutre picker-groupe">
+            <legend class="visuellement-masque">Programme existant à lier au projet</legend>
+            <ul class="picker-list">
+                {% for p in programmes_existants %}
+                <li>
+                    <input type="radio" id="prog_{{ p.id }}" name="programme_existant_id" value="{{ p.id }}">
+                    <label for="prog_{{ p.id }}">{{ p.nom }}{% if p.echelle %} — {{ p.echelle }}{% endif %}</label>
+                </li>
+                {% endfor %}
+            </ul>
+        </fieldset>
 
         <div class="btn-group">
             <button type="submit" name="action" value="retour" class="btn btn-primary">Lier et retourner au projet</button>

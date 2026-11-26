@@ -1,24 +1,55 @@
 """Fixtures communes.
 
-- Variables d'environnement minimales posées AVANT tout import de l'app
-  (Settings exige les variables Grist) — valeurs factices, jamais réelles.
-- Isolation : les fabriques @lru_cache de dependencies.py sont des singletons
-  de processus → reset systématique entre les tests.
+- Hermétisme : la suite ne dépend NI du .env local NI des variables du poste
+  (ex. un OIDC_ISSUER réel). Les réglages sensibles sont IMPOSÉS dans
+  os.environ (prioritaire sur le .env) avant tout import de l'app, et le
+  fichier .env n'est plus lu par Settings. Valeurs factices, jamais réelles.
+  Un test qui veut un autre réglage le pose lui-même (monkeypatch.setenv).
+- Isolation : les fabriques @_singleton de dependencies.py sont des singletons
+  de processus → reset systématique entre les tests (``cache_clear``, même
+  interface que ``lru_cache``).
+- Géocodage : aucun appel réseau (client simulé, voir ``_geocodage_hors_ligne``).
 """
 
 import os
 
-os.environ.setdefault("GRIST_API_KEY", "cle-factice-pour-tests")
-os.environ.setdefault("GRIST_DOC_ID", "doc-factice")
-os.environ.setdefault("GRIST_SERVER_URL", "https://grist.exemple.test")
-os.environ.setdefault("ENVIRONMENT", "test")
-# Hermétisme : neutraliser l'OIDC du .env local (os.environ > .env) pour que
-# les tests ne dépendent pas de la configuration réelle du poste.
-for _var in ("OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"):
-    os.environ.setdefault(_var, "")
+_REGLAGES_TESTS = {
+    "GRIST_API_KEY": "cle-factice-pour-tests",
+    "GRIST_DOC_ID": "doc-factice",
+    "GRIST_SERVER_URL": "https://grist.exemple.test",
+    "ENVIRONMENT": "test",
+    # L'inscription reste fermée par défaut (liste fermée)
+    "INSCRIPTION_OUVERTE": "false",
+    "GIT_SHA": "dev",
+    "APP_PUBLIC_URL": "http://localhost:8000",
+    # OIDC désactivé par défaut (les tests SSO le configurent eux-mêmes)
+    "OIDC_ISSUER": "",
+    "OIDC_CLIENT_ID": "",
+    "OIDC_CLIENT_SECRET": "",
+    "OIDC_REQUIRE_EMAIL_VERIFIED": "true",
+    # Clé factice : empreintes d'email du journal d'audit stables entre les
+    # réinitialisations de réglages d'un même test
+    "AUDIT_CLE_EMPREINTE": "cle-factice-empreinte-audit-pour-les-tests",
+}
+os.environ.update(_REGLAGES_TESTS)
+for _var in (
+    # SECRET_KEY absente : clé éphémère hors production (test_config le vérifie)
+    "SECRET_KEY",
+    "MAX_REQUEST_BYTES", "SESSION_MAX_AGE_SECONDS",
+    "SESSION_ABSOLUTE_MAX_AGE_SECONDS", "CACHE_TTL_SECONDS",
+    "CACHE_STALE_MAX_SECONDS", "GRIST_TIMEOUT_CONNECT", "GRIST_TIMEOUT_READ",
+    "GRIST_POOL_TIMEOUT", "GRIST_RETRIES",
+):
+    os.environ.pop(_var, None)  # valeurs par défaut du code
+
+from app.core.config import Settings  # noqa: E402
+
+# Le .env du poste (clé Grist réelle, IdP…) n'est jamais lu en test
+Settings.model_config["env_file"] = None
 
 import re  # noqa: E402
 from copy import deepcopy  # noqa: E402
+from functools import lru_cache  # noqa: E402
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -35,6 +66,33 @@ def _isolation_singletons():
     yield
     dependencies.reset_singletons()
     limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _registre_revocations_temporaire(tmp_path, monkeypatch):
+    """Sessions révoquées (déconnexion) : fichier propre à chaque test, jamais
+    dans le dossier data/ du dépôt."""
+    monkeypatch.setenv("SESSIONS_REVOQUEES_FILE", str(tmp_path / "sessions_revoquees.json"))
+
+
+@pytest.fixture(autouse=True)
+def _geocodage_hors_ligne():
+    """Hermétisme : aucun appel réseau de géocodage. La fiche collectivité
+    géocode à l'écriture : le client partagé des tests répond « aucun
+    résultat » via un transport simulé (les tests dédiés injectent le leur).
+    Remplacement manuel (pas monkeypatch) : la fabrique d'origine doit être
+    rétablie AVANT le reset_singletons de fin de test."""
+    import httpx
+
+    from app.services.geocode_client import GeocodeClient
+
+    transport = httpx.MockTransport(lambda requete: httpx.Response(200, json={"features": []}))
+    originale = dependencies.get_geocode_client
+    dependencies.get_geocode_client = lru_cache(  # type: ignore[assignment]
+        lambda: GeocodeClient(transport=transport)
+    )
+    yield
+    dependencies.get_geocode_client = originale
 
 
 class FakeGristApi:
@@ -150,10 +208,27 @@ PROJETS_TEST = [
     {"id": 10, "nom": "Projet Lampadaires", "collectivites_porteuses": ["L", 5],
      "description": "Éclairage public connecté", "avancement": "Emergence",
      "connectivites": ["L", 70], "echelle": "Communale",
-     "themes": ["L", "Gestion de l'éclairage public"]},
+     "themes": ["L", "Gestion de l'éclairage public"],
+     # Colonnes compilées depuis les usages (formules Grist, figées ici)
+     "usages": ["L", 100], "connectivites_compilees": ["L", 70],
+     "solutions_compilees": ["L", 90], "departements_compiles": ["L", 1],
+     "avancement_compile": "Emergence", "region_compilee": "Nouvelle-Aquitaine"},
     {"id": 11, "nom": "Projet Eau Agglo", "collectivites_porteuses": ["L", 6],
      "description": "", "avancement": "", "connectivites": [],
-     "echelle": "", "themes": []},
+     "echelle": "", "themes": [],
+     # Avancement compilé ≠ historique : prouve que l'appli lit le compilé
+     "usages": ["L", 101], "connectivites_compilees": [],
+     "solutions_compilees": [], "departements_compiles": [],
+     "avancement_compile": "Expérimentation", "region_compilee": ""},
+]
+
+USAGES_PROJETS_TEST = [
+    {"id": 100, "projet": 10, "cas_usage": 20, "departements": ["L", 1],
+     "solutions": ["L", 90], "connectivites": ["L", 70], "avancement": "Emergence",
+     "intitule": "Projet Lampadaires · Éclairage intelligent"},
+    {"id": 101, "projet": 11, "cas_usage": 22, "departements": [],
+     "solutions": [], "connectivites": [], "avancement": "Expérimentation",
+     "intitule": "Projet Eau Agglo · Télérelève des compteurs"},
 ]
 
 CAS_USAGES_TEST = [
@@ -221,6 +296,7 @@ def client(fake_grist, monkeypatch):
     fake_grist.records["BDD_Connectivites"] = deepcopy(CONNECTIVITES_TEST)
     fake_grist.records["BDD_Contrats"] = deepcopy(CONTRATS_TEST)
     fake_grist.records["BDD_Solutions"] = deepcopy(SOLUTIONS_TEST)
+    fake_grist.records["BDD_UsagesProjets"] = deepcopy(USAGES_PROJETS_TEST)
     fake_grist.widget_options = deepcopy(WIDGET_OPTIONS_TEST)
     monkeypatch.setattr(dependencies, "get_grist_api", lambda: fake_grist)
     from app.main import app
@@ -257,3 +333,40 @@ def connecter(client: TestClient, email: str) -> None:
     finally:
         auth_routes.get_oidc_service = original
     assert reponse.status_code == 303
+
+
+def refuser_acces_sous(monkeypatch: pytest.MonkeyPatch, dossier) -> None:
+    """Tout accès (``stat``, création, renommage, suppression) à un chemin
+    situé DANS ``dossier`` échoue en EACCES, comme pour un dossier que
+    l'utilisateur du conteneur ne peut pas traverser (montage créé par root
+    en 0700) ; le dossier lui-même reste consultable. Sous Python 3.11,
+    ``Path.is_file`` et ``Path.exists`` relancent cette erreur (seuls ENOENT,
+    ENOTDIR, EBADF et ELOOP sont absorbés)."""
+    import errno
+
+    prefixe = os.path.join(str(dossier), "")
+
+    def _dedans(chemin) -> bool:
+        return isinstance(chemin, str | os.PathLike) and str(chemin).startswith(prefixe)
+
+    def _refuser(fonction):
+        def _appel(*args, **kwargs):
+            for chemin in args[:2]:
+                if _dedans(chemin):
+                    raise PermissionError(errno.EACCES, "Permission denied", str(chemin))
+            return fonction(*args, **kwargs)
+
+        return _appel
+
+    for nom in ("stat", "open", "replace", "rename", "unlink"):
+        monkeypatch.setattr(os, nom, _refuser(getattr(os, nom)))
+    # Aucun droit d'écriture sur le dossier non plus : sous Windows, mkstemp
+    # réessaie sinon indéfiniment après un refus (os.TMP_MAX y est immense)
+    access_reel = os.access
+
+    def _access(chemin, mode, *args, **kwargs):
+        if _dedans(chemin) or str(chemin) == str(dossier):
+            return False
+        return access_reel(chemin, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "access", _access)

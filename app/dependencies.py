@@ -1,7 +1,10 @@
 """Injection de dépendances et contrôle d'accès.
 
-- Fabriques @lru_cache : singletons du processus (les tests appellent
-  ``reset_singletons()`` — voir conftest.py).
+- Fabriques ``@_singleton`` : singletons du processus, construits UNE seule
+  fois même si plusieurs threads les demandent ensemble au démarrage (un
+  ``lru_cache`` pouvait en construire deux, donc deux TableCache distincts :
+  une écriture n'invalidait plus le cache lu ailleurs). Les tests appellent
+  ``reset_singletons()`` — voir conftest.py.
 - Dépendances d'accès : ``require_auth`` / ``require_editor`` /
   ``require_admin`` lèvent ``AuthRedirect`` (convertie en 303 par le handler
   de main.py). Le rôle est re-résolu à CHAQUE requête via le repository
@@ -9,14 +12,24 @@
 """
 
 import logging
-from collections.abc import Mapping
-from functools import lru_cache
+import threading
+from collections.abc import Callable, Mapping
+from functools import wraps
+from typing import Protocol, TypeVar, cast
 
 from fastapi import HTTPException, Request
 from pygrister.api import GristApi
 
+from app.core.audit import empreinte_email, journaliser
 from app.core.config import Settings
-from app.core.security import session_email
+from app.core.revocation import RegistreRevocations
+from app.core.security import (
+    close_user_session,
+    session_auth_at,
+    session_email,
+    session_expiree,
+    session_sid,
+)
 from app.repositories.cache import TableCache
 from app.repositories.cas_usage_repository import (
     CasUsageRepositoryProtocol,
@@ -47,6 +60,10 @@ from app.repositories.reference_repository import (
     GristReferenceRepository,
     ReferenceRepositoryProtocol,
 )
+from app.repositories.solution_repository import (
+    GristSolutionRepository,
+    SolutionRepositoryProtocol,
+)
 from app.repositories.types import (
     DROIT_ADMINISTRATEUR,
     DROIT_EN_ATTENTE,
@@ -54,6 +71,10 @@ from app.repositories.types import (
     DROIT_LECTEUR,
     DROIT_VISITEUR,
     UtilisateurRecord,
+)
+from app.repositories.usage_projet_repository import (
+    GristUsageProjetRepository,
+    UsageProjetRepositoryProtocol,
 )
 from app.repositories.utilisateur_repository import (
     GristUtilisateurRepository,
@@ -71,96 +92,166 @@ _logger = logging.getLogger(__name__)
 
 # --- Fabriques ---
 
+T = TypeVar("T")
+T_co = TypeVar("T_co", covariant=True)
 
-@lru_cache
+# Réentrant : une fabrique en appelle d'autres pendant sa construction. Un
+# verrou unique pour toutes les fabriques exclut tout interblocage.
+_verrou_fabriques = threading.RLock()
+
+
+class _Fabrique(Protocol[T_co]):
+    def __call__(self) -> T_co: ...
+
+    def cache_clear(self) -> None: ...
+
+    def construite(self) -> bool: ...
+
+
+def _singleton(fabrique: Callable[[], T]) -> _Fabrique[T]:
+    """Mémoïse une fabrique sans argument, construction protégée par verrou
+    (double vérification : aucun verrou une fois l'instance construite).
+    Même interface que ``lru_cache`` pour les tests (``cache_clear``), plus
+    ``construite()`` : vrai si l'instance existe déjà (sans la construire)."""
+    instance: list[T] = []
+
+    @wraps(fabrique)
+    def obtenir() -> T:
+        try:
+            return instance[0]
+        except IndexError:
+            pass
+        with _verrou_fabriques:
+            if not instance:
+                instance.append(fabrique())
+            return instance[0]
+
+    def cache_clear() -> None:
+        with _verrou_fabriques:
+            instance.clear()
+
+    def construite() -> bool:
+        return bool(instance)
+
+    obtenir.cache_clear = cache_clear  # type: ignore[attr-defined]
+    obtenir.construite = construite  # type: ignore[attr-defined]
+    return cast(_Fabrique[T], obtenir)
+
+
+@_singleton
 def get_settings() -> Settings:
     # Les champs requis (GRIST_*) sont fournis par l'environnement / le .env
     return Settings()  # pyright: ignore[reportCallIssue]
 
 
-@lru_cache
+@_singleton
 def get_grist_api() -> GristApi:
     return build_grist_api(get_settings())
 
 
-@lru_cache
+@_singleton
 def get_table_cache() -> TableCache:
-    return TableCache(ttl_seconds=get_settings().CACHE_TTL_SECONDS)
+    settings = get_settings()
+    return TableCache(
+        ttl_seconds=settings.CACHE_TTL_SECONDS,
+        stale_max_seconds=settings.CACHE_STALE_MAX_SECONDS,
+    )
 
 
-@lru_cache
+@_singleton
 def get_utilisateur_repository() -> UtilisateurRepositoryProtocol:
     return GristUtilisateurRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
 def get_collectivite_repository() -> CollectiviteRepositoryProtocol:
     return GristCollectiviteRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
 def get_reference_repository() -> ReferenceRepositoryProtocol:
     return GristReferenceRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
 def get_auth_service() -> AuthService:
     return AuthService(
         get_utilisateur_repository(),
     )
 
 
-@lru_cache
+@_singleton
 def get_admin_service() -> AdminService:
     return AdminService(get_utilisateur_repository())
 
 
-@lru_cache
+@_singleton
 def get_projet_repository() -> ProjetRepositoryProtocol:
     return GristProjetRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
 def get_collectivite_service() -> CollectiviteService:
     return CollectiviteService(
         get_collectivite_repository(),
         get_projet_repository(),
         get_reference_repository(),
+        geocode=get_geocode_client(),
     )
 
 
-@lru_cache
+@_singleton
 def get_cas_usage_repository() -> CasUsageRepositoryProtocol:
     return GristCasUsageRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
 def get_partenaire_repository() -> PartenaireRepositoryProtocol:
     return GristPartenaireRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
 def get_programme_repository() -> ProgrammeRepositoryProtocol:
     return GristProgrammeRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
 def get_document_repository() -> DocumentRepositoryProtocol:
     return GristDocumentRepository(get_grist_api(), get_table_cache())
 
 
-@lru_cache
+@_singleton
+def get_usage_projet_repository() -> UsageProjetRepositoryProtocol:
+    return GristUsageProjetRepository(get_grist_api(), get_table_cache())
+
+
+@_singleton
+def get_solution_repository() -> SolutionRepositoryProtocol:
+    return GristSolutionRepository(get_grist_api(), get_table_cache())
+
+
+@_singleton
 def get_oidc_service() -> OidcService:
     return OidcService(get_settings())
 
 
-@lru_cache
+@_singleton
+def get_registre_revocations() -> RegistreRevocations:
+    """Sessions révoquées à la déconnexion (fichier sous /app/data)."""
+    reglages = get_settings()
+    return RegistreRevocations(
+        reglages.SESSIONS_REVOQUEES_FILE,
+        duree_session_max=reglages.SESSION_ABSOLUTE_MAX_AGE_SECONDS,
+    )
+
+
+@_singleton
 def get_geocode_client() -> GeocodeClient:
     # Singleton : porte le cache des résultats de géocodage
     return GeocodeClient()
 
 
-@lru_cache
+@_singleton
 def get_restitution_service() -> RestitutionService:
     return RestitutionService(
         get_collectivite_repository(),
@@ -171,10 +262,11 @@ def get_restitution_service() -> RestitutionService:
         get_document_repository(),
         get_reference_repository(),
         get_geocode_client(),
+        get_usage_projet_repository(),
     )
 
 
-@lru_cache
+@_singleton
 def get_projet_service() -> ProjetService:
     return ProjetService(
         get_projet_repository(),
@@ -184,6 +276,8 @@ def get_projet_service() -> ProjetService:
         get_partenaire_repository(),
         get_programme_repository(),
         get_document_repository(),
+        get_usage_projet_repository(),
+        get_solution_repository(),
     )
 
 
@@ -204,10 +298,13 @@ def reset_singletons() -> None:
         get_partenaire_repository,
         get_programme_repository,
         get_document_repository,
+        get_usage_projet_repository,
+        get_solution_repository,
         get_projet_service,
         get_geocode_client,
         get_restitution_service,
         get_oidc_service,
+        get_registre_revocations,
     ):
         factory.cache_clear()
 
@@ -223,10 +320,40 @@ class AuthRedirect(Exception):
         self.url = url
 
 
+def _session_encore_valide(request: Request, email: str) -> bool:
+    """Durée absolue et révocation (déconnexion).
+
+    Session invalide → vidée et tracée (SESSION_EXPIREE) : l'appelant voit un
+    anonyme, ``require_auth`` renvoie donc vers /login. Une session sans
+    identifiant (ouverte avant la révocation à la déconnexion) exige une
+    reconnexion, comme une session sans ``auth_at``. Registre des révocations
+    illisible au démarrage : toute session ouverte avant le démarrage est
+    refusée (échec fermé, voir app/core/revocation.py).
+    """
+    motif = ""
+    sid = session_sid(request)
+    registre = get_registre_revocations()
+    if session_expiree(request, get_settings().SESSION_ABSOLUTE_MAX_AGE_SECONDS):
+        motif = "duree_absolue"
+    elif sid is None:
+        motif = "session_sans_identifiant"
+    elif registre.est_revoquee(sid):
+        motif = "session_revoquee"
+    elif registre.anterieure_a_une_perte(session_auth_at(request)):
+        motif = "registre_illisible"
+    if not motif:
+        return True
+    close_user_session(request)
+    journaliser("SESSION_EXPIREE", email=empreinte_email(email), motif=motif)
+    return False
+
+
 def get_current_user(request: Request) -> UtilisateurRecord | None:
     """Utilisateur de la requête : identité en session, rôle re-résolu."""
     email = session_email(request)
     if not email:
+        return None
+    if not _session_encore_valide(request, email):
         return None
     return get_utilisateur_repository().get_by_email(email)
 
@@ -268,9 +395,10 @@ def require_collectivite_ownership(
     if (utilisateur.get("collectivite") or 0) != collectivite_id:
         # 404 côté client (ne confirme pas l'existence) ; alerte explicite
         # côté serveur pour la supervision sécurité
+        # Id du compte, jamais l'email (aucun email en clair dans les journaux)
         _logger.warning(
             "TENTATIVE_IDOR collectivite=%s par utilisateur=%s",
-            collectivite_id, utilisateur.get("email", "?"),
+            collectivite_id, utilisateur.get("id", "?"),
         )
         raise HTTPException(status_code=404, detail="Page introuvable")
 
@@ -292,6 +420,6 @@ def require_projet_ownership(
     if (utilisateur.get("collectivite") or 0) not in porteuses:
         _logger.warning(
             "TENTATIVE_IDOR projet=%s par utilisateur=%s",
-            projet.get("id", "?"), utilisateur.get("email", "?"),
+            projet.get("id", "?"), utilisateur.get("id", "?"),
         )
         raise HTTPException(status_code=404, detail="Page introuvable")

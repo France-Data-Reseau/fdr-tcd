@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 TABLES = [
     "BDD_CasUsages", "BDD_Collectivites", "BDD_Connectivites",
     "BDD_Contrats", "BDD_Departements", "BDD_Documents", "BDD_Partenaires",
-    "BDD_Programmes", "BDD_Projets", "BDD_Solutions", "BDD_Utilisateurs",
+    "BDD_Programmes", "BDD_Projets", "BDD_Solutions", "BDD_UsagesProjets",
+    "BDD_Utilisateurs",
 ]
 
 

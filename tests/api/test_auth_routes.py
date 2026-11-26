@@ -1,7 +1,17 @@
 """Routes d'authentification : OIDC, inscription, session."""
 
+import pytest
+
+from app import dependencies
 from app.repositories.types import TABLE_UTILISATEURS
 from tests.conftest import connecter, extraire_csrf
+
+
+@pytest.fixture
+def inscription_ouverte(monkeypatch):
+    """L'inscription est fermée par défaut (404) : on l'ouvre explicitement."""
+    monkeypatch.setenv("INSCRIPTION_OUVERTE", "true")
+    dependencies.get_settings.cache_clear()
 
 
 def test_login_page_accessible(client):
@@ -39,8 +49,12 @@ def test_flux_sso_complet(client):
 
 
 def test_logout_ferme_la_session(client):
+    # Déconnexion en POST avec jeton CSRF (un GET ne déconnecte plus)
     connecter(client, "admin@exemple.fr")
-    client.get("/logout")
+    csrf = extraire_csrf(client.get("/").text)
+    reponse = client.post("/logout", data={"csrf_token": csrf}, follow_redirects=False)
+    assert reponse.status_code == 303
+    assert reponse.headers["location"] == "/login"
     accueil = client.get("/", follow_redirects=False)
     assert accueil.status_code == 303
     assert accueil.headers["location"] == "/login"
@@ -49,7 +63,7 @@ def test_logout_ferme_la_session(client):
 # --- Inscription (sans mot de passe) ---
 
 
-def test_inscription_cree_un_compte_en_attente(client):
+def test_inscription_cree_un_compte_en_attente(client, inscription_ouverte):
     page = client.get("/inscription")
     assert "Ville Exemple" in page.text
     reponse = client.post(
@@ -71,7 +85,7 @@ def test_inscription_cree_un_compte_en_attente(client):
     assert cree[0]["collectivite"] == 5
 
 
-def test_inscription_email_existant_reste_neutre_sans_doublon(client):
+def test_inscription_email_existant_reste_neutre_sans_doublon(client, inscription_ouverte):
     page = client.get("/inscription")
     reponse = client.post(
         "/inscription",

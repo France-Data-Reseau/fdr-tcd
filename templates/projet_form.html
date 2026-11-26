@@ -10,7 +10,7 @@
 {% if mode == 'creation' %}
 <div class="info-banner">
     <span class="info-banner-icon">i</span>
-    <span>Renseignez les informations principales du projet. Les données complémentaires (cas d'usage, partenaires, programmes, documents) pourront être ajoutées une fois le projet créé.</span>
+    <span>Renseignez les informations principales du projet. Les données complémentaires (cas d'usage — avec leurs connectivités, solutions et avancement —, partenaires, programmes, documents) pourront être ajoutées une fois le projet créé.</span>
 </div>
 {% endif %}
 
@@ -24,7 +24,8 @@
     </div>
     {% endif %}
 
-    <form method="POST" action="{% if mode == 'creation' %}/projet/nouveau{% else %}/projet/{{ record_id }}{% endif %}">
+    {# data-saisie-protegee : avertissement si l'on quitte sans enregistrer (app.js) #}
+    <form method="POST" action="{% if mode == 'creation' %}/projet/nouveau{% else %}/projet/{{ record_id }}{% endif %}" data-saisie-protegee>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="collectivite_id" value="{{ collectivite_id }}">
 
@@ -38,16 +39,49 @@
             <textarea id="description" name="description" rows="4">{{ record.description if record else '' }}</textarea>
         </div>
 
-        <div class="form-row">
-            <div class="form-group">
-                <label for="avancement">Avancement</label>
-                <select id="avancement" name="avancement">
-                    <option value="">—</option>
-                    {% for opt in choices.avancement %}
-                    <option value="{{ opt }}" {% if record and grist_field(record, 'avancement') == opt %}selected{% endif %}>{{ opt }}</option>
-                    {% endfor %}
-                </select>
+        {% if mode == 'edition' %}
+        <div class="usages-bloc">
+            <div class="usages-entete">
+                <label>Cas d'usage du projet ({{ sous_formulaires.usages|length }})</label>
+                <a href="/projet/{{ record_id }}/cas-usage/nouveau?collectivite_id={{ collectivite_id }}" class="btn btn-accent btn-sm">+ Ajouter un cas d'usage</a>
             </div>
+            {% if sous_formulaires.usages %}
+            <ul class="record-list usages-liste">
+                {% for u in sous_formulaires.usages %}
+                <li>
+                    <span class="usage-emoji" aria-hidden="true">{{ u.emoji }}</span>
+                    <span class="usage-texte">
+                        <strong>{{ u.nom }}</strong>{% if u.nom != u.nom_cas %} <small class="record-meta">({{ u.nom_cas }})</small>{% endif %}
+                        <span class="usage-avancement">
+                            <span class="avancement-jauge niveau-{{ u.niveau }}" aria-hidden="true"><span></span></span>
+                            <small class="record-meta">{{ u.avancement or 'Avancement non renseigné' }}{% if u.connectivites %} · {{ u.connectivites | join(', ') }}{% endif %}{% if u.solutions %} · {{ u.solutions | join(', ') }}{% endif %}</small>
+                        </span>
+                    </span>
+                    <span class="usage-actions">
+                        <a href="/projet/{{ record_id }}/usage/{{ u.cas_id }}?collectivite_id={{ collectivite_id }}" class="btn btn-secondary btn-sm">{% if u.a_completer %}À compléter{% else %}Modifier{% endif %}</a>
+                        {# Formulaire de retrait hors du formulaire du projet (attribut form) #}
+                        <button type="submit" form="retirer-{{ u.cas_id }}" class="btn btn-retirer btn-sm"
+                                title="Retirer ce cas d'usage du projet" aria-label="Retirer « {{ u.nom }} » du projet"
+                                data-confirmer="Retirer « {{ u.nom }} » de ce projet ? Ses informations sont gardées et reviennent s'il est ajouté de nouveau.">Retirer</button>
+                    </span>
+                </li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <p class="form-hint">Aucun cas d'usage pour l'instant. Leur avancement, leurs connectivités et leurs solutions alimentent automatiquement le projet.</p>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <div class="form-row">
+            {% if record %}
+            <div class="form-group">
+                <label>Avancement</label>
+                {% set av = grist_field(record, 'avancement_compile' if 'avancement_compile' in record else 'avancement') %}
+                <div class="readonly-info">{{ av or '—' }}</div>
+                <small class="form-hint">Le plus avancé de ses cas d'usage.</small>
+            </div>
+            {% endif %}
             <div class="form-group">
                 <label for="echelle">Échelle</label>
                 <select id="echelle" name="echelle">
@@ -60,19 +94,17 @@
         </div>
 
         <div class="form-row">
+            {% if record %}
             <div class="form-group">
-                <label for="connectivites">Connectivité(s)</label>
-                {% set sel_conn = ref_ids_of(record, 'connectivites') %}
-                <select id="connectivites" name="connectivites" multiple size="6">
-                    {% for opt in choices.connectivites %}
-                    <option value="{{ opt.id }}" {% if opt.id in sel_conn %}selected{% endif %}>{{ opt.nom }}</option>
-                    {% endfor %}
-                </select>
-                <small class="form-hint">Ctrl/Cmd + clic pour en sélectionner plusieurs.</small>
+                <label>Connectivité(s)</label>
+                {% set sel_conn = ref_ids_of(record, 'connectivites_compilees' if 'connectivites_compilees' in record else 'connectivites') %}
+                <div class="readonly-info">{{ choices.connectivites | selectattr('id', 'in', sel_conn) | map(attribute='nom') | join(', ') or '—' }}</div>
+                <small class="form-hint">Compilées depuis les cas d'usage du projet.</small>
             </div>
+            {% endif %}
             <div class="form-group">
-                <label>Thème(s)</label>
-                <input type="text" value="" disabled placeholder="Déduits des cas d'usage">
+                <label for="themes-deduits">Thème(s)</label>
+                <input type="text" id="themes-deduits" value="" disabled placeholder="Déduits des cas d'usage">
                 <small class="form-hint">Les domaines sont calculés automatiquement à partir des cas d'usage du projet.</small>
             </div>
         </div>
@@ -117,31 +149,29 @@
             <label for="dev_interne">Développement interne</label>
         </div>
 
+        {% if record %}
         <div class="form-group">
-            <label for="solutions">Solution(s)</label>
-            {% set sel_sol = ref_ids_of(record, 'solutions') %}
-            <select id="solutions" name="solutions" multiple size="6">
-                {% for opt in choices.solutions %}
-                <option value="{{ opt.id }}" {% if opt.id in sel_sol %}selected{% endif %}>{{ opt.nom }}</option>
-                {% endfor %}
-            </select>
-            <small class="form-hint">Ctrl/Cmd + clic pour en sélectionner plusieurs.</small>
+            <label>Solution(s)</label>
+            {% set sel_sol = ref_ids_of(record, 'solutions_compilees' if 'solutions_compilees' in record else 'solutions') %}
+            <div class="readonly-info">{{ choices.solutions | selectattr('id', 'in', sel_sol) | map(attribute='nom') | join(', ') or '—' }}</div>
+            <small class="form-hint">Compilées depuis les cas d'usage du projet.</small>
         </div>
+        {% endif %}
 
         <div class="form-row">
             <div class="form-group">
-                <label for="departements">Département(s)</label>
+                <label for="departements">Département(s) du projet</label>
                 {% set sel_dep = ref_ids_of(record, 'departements') %}
                 <select id="departements" name="departements" multiple size="6">
                     {% for d in choices.departements %}
                     <option value="{{ d.id }}" {% if d.id in sel_dep %}selected{% endif %}>{{ d.num_dep }} - {{ d.nom }}</option>
                     {% endfor %}
                 </select>
-                <small class="form-hint">Ctrl/Cmd + clic pour en sélectionner plusieurs. La région est déduite automatiquement.</small>
+                <small class="form-hint">Ctrl/Cmd + clic pour en sélectionner plusieurs. Ceux des cas d'usage s'y ajoutent ; la région est déduite automatiquement.</small>
             </div>
             <div class="form-group">
-                <label>Région</label>
-                <input type="text" value="{{ record.region if record else '' }}" disabled
+                <label for="region-deduite">Région</label>
+                <input type="text" id="region-deduite" value="{{ (record.get('region_compilee', record.get('region', '')) or '') if record else '' }}" disabled
                        placeholder="Déduite du/des département(s)">
             </div>
         </div>
@@ -157,6 +187,14 @@
             {% endif %}
         </div>
     </form>
+    {% if mode == 'edition' %}
+    {% for u in sous_formulaires.usages %}
+    <form method="POST" action="/projet/{{ record_id }}/usage/{{ u.cas_id }}/retirer" id="retirer-{{ u.cas_id }}" hidden>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="collectivite_id" value="{{ collectivite_id }}">
+    </form>
+    {% endfor %}
+    {% endif %}
 </div>
 
 {% if mode == 'edition' %}
@@ -182,17 +220,6 @@
         </a>
     </div>
 </div>
-
-{% if sous_formulaires.cas_usages %}
-<div class="card">
-    <h3>Cas d'usage</h3>
-    <ul class="record-list">
-        {% for r in sous_formulaires.cas_usages %}
-        <li><span>{{ r.nom }}</span><span class="record-meta">{{ grist_field(r, 'theme') }}</span></li>
-        {% endfor %}
-    </ul>
-</div>
-{% endif %}
 
 {% if sous_formulaires.partenaires %}
 <div class="card">

@@ -10,7 +10,8 @@
 <div class="card">
     <h2>{% if mode == 'creation' %}Nouvelle collectivité{% else %}Modifier : {{ record.nom }}{% endif %}</h2>
 
-    <form method="POST" action="{% if mode == 'creation' %}/collectivite/nouveau{% else %}/collectivite/{{ record_id }}{% endif %}">
+    {# data-saisie-protegee : avertissement si l'on quitte sans enregistrer (app.js) #}
+    <form method="POST" action="{% if mode == 'creation' %}/collectivite/nouveau{% else %}/collectivite/{{ record_id }}{% endif %}" data-saisie-protegee>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
         <div class="form-row">
@@ -56,8 +57,8 @@
                 </select>
             </div>
             <div class="form-group">
-                <label>Région</label>
-                <input type="text" value="{{ record.region if record else '' }}" disabled
+                <label for="region-deduite">Région</label>
+                <input type="text" id="region-deduite" value="{{ record.region if record else '' }}" disabled
                        placeholder="Déduite du département">
                 <small class="form-hint">Région et numéro de département déduits automatiquement.</small>
             </div>

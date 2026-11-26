@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}FNCCR — {{ selection.nom or cas.nom }}{% endblock %}
+
+{% block content %}
+<a href="/projet/{{ projet_id }}?collectivite_id={{ collectivite_id }}" class="btn-back">
+    <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+    Retour au projet
+</a>
+
+<div class="info-banner">
+    <span class="info-banner-icon">i</span>
+    {% if ajout %}
+    <span>Cas d'usage ajouté au projet : <strong>complétez ses informations</strong> (avancement, connectivités, solutions…).{% if nb_suivants %} Encore {{ nb_suivants }} cas d'usage à compléter ensuite.{% endif %} Ajouté par erreur ? Retirez-le en bas de page.</span>
+    {% else %}
+    <span>Ces informations décrivent ce cas d'usage <strong>dans ce projet</strong>. Le projet compile automatiquement les connectivités et solutions de tous ses cas d'usage, ainsi que l'avancement le plus abouti.</span>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2><span aria-hidden="true">{{ cas.emoji }}</span> {{ selection.nom or cas.nom }}</h2>
+
+    <div class="form-row">
+        <div class="form-group">
+            <label>Projet</label>
+            <div class="readonly-info">{{ projet_nom }}</div>
+        </div>
+        <div class="form-group">
+            <label>Cas d'usage · thème(s)</label>
+            <div class="readonly-info">{{ cas.nom }}{% if cas.theme %} · {{ cas.theme }}{% endif %}</div>
+        </div>
+    </div>
+
+    {# data-saisie-protegee : avertissement si l'on quitte sans enregistrer (app.js) #}
+    <form method="POST" action="/projet/{{ projet_id }}/usage/{{ cas.id }}" data-saisie-protegee>
+        {# Bouton par défaut (touche Entrée) : enregistrer — placé en premier #}
+        <button type="submit" name="action" value="retour" class="bouton-defaut" tabindex="-1" aria-hidden="true">Enregistrer</button>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="collectivite_id" value="{{ collectivite_id }}">
+        <input type="hidden" name="suite" value="{{ suite }}">
+        <input type="hidden" name="ajout" value="{{ 1 if ajout else 0 }}">
+
+        <div class="form-group">
+            <label for="nom">Nom dans ce projet</label>
+            <input type="text" id="nom" name="nom" value="{{ selection.nom }}" maxlength="200" placeholder="{{ cas.nom }}">
+            <small class="form-hint">Laissé vide, c'est le nom du cas d'usage qui s'affiche : « {{ cas.nom }} ».</small>
+        </div>
+
+        <div class="form-group">
+            <label for="description">Description</label>
+            <textarea id="description" name="description" rows="4" maxlength="5000" placeholder="Ce que fait ce cas d'usage dans ce projet…">{{ selection.description }}</textarea>
+        </div>
+
+        {% set libelles = ['Non renseigné'] + choices.avancement %}
+        <div class="form-group avancement-groupe">
+            <label for="avancement_niveau">Avancement : <span class="avancement-valeur" id="avancement-valeur">{{ libelles[selection.niveau] }}</span></label>
+            <input type="range" id="avancement_niveau" name="avancement_niveau" min="0" max="{{ choices.avancement|length }}" step="1"
+                   value="{{ selection.niveau }}" class="avancement-curseur niveau-{{ selection.niveau }}"
+                   aria-valuetext="{{ libelles[selection.niveau] }}">
+            <div class="avancement-reperes" aria-hidden="true">
+                {% for lib in libelles %}
+                <button type="button" class="avancement-repere repere-{{ loop.index0 }}" data-niveau="{{ loop.index0 }}" tabindex="-1">{{ lib }}</button>
+                {% endfor %}
+            </div>
+            <noscript><small class="form-hint">0 = non renseigné, puis {{ choices.avancement | join(' → ') }}.</small></noscript>
+        </div>
+
+        <div class="form-row">
+            <div class="form-group">
+                <label for="connectivites">Connectivité(s)</label>
+                <select id="connectivites" name="connectivites" multiple size="6">
+                    {% for opt in choices.connectivites %}
+                    <option value="{{ opt.id }}" {% if opt.id in selection.connectivites %}selected{% endif %}>{{ opt.nom }}</option>
+                    {% endfor %}
+                </select>
+                <small class="form-hint">Ctrl/Cmd + clic pour en sélectionner plusieurs.</small>
+            </div>
+            <div class="form-group">
+                <label for="solutions">Solution(s)</label>
+                <select id="solutions" name="solutions" multiple size="6">
+                    {% for opt in choices.solutions %}
+                    <option value="{{ opt.id }}" {% if opt.id in selection.solutions %}selected{% endif %}>{{ opt.nom }}</option>
+                    {% endfor %}
+                </select>
+                <small class="form-hint">Ctrl/Cmd + clic pour en sélectionner plusieurs.</small>
+
+                <details class="ajout-solution">
+                    <summary class="btn btn-secondary btn-sm">+ Ajouter une solution</summary>
+                    <div class="ajout-solution-corps">
+                        <div class="form-group">
+                            <label for="nouvelle_solution_nom">Nom de la solution</label>
+                            <input type="text" id="nouvelle_solution_nom" name="nouvelle_solution_nom" maxlength="200">
+                        </div>
+                        <div class="form-group">
+                            <label for="nouvelle_solution_type">Type</label>
+                            <select id="nouvelle_solution_type" name="nouvelle_solution_type">
+                                <option value="">—</option>
+                                {% for t in choices.types_solution %}
+                                <option value="{{ t }}">{{ t }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="nouvelle_solution_partenaire">Partenaire (éditeur, fournisseur…)</label>
+                            <select id="nouvelle_solution_partenaire" name="nouvelle_solution_partenaire">
+                                <option value="0">—</option>
+                                {% for p in choices.partenaires %}
+                                <option value="{{ p.id }}">{{ p.nom }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <button type="submit" name="action" value="solution" class="btn btn-accent btn-sm">Créer et ajouter à ce cas d'usage</button>
+                        <small class="form-hint">Si une solution porte déjà ce nom, elle est simplement ajoutée. Le reste du formulaire est enregistré en même temps.</small>
+                    </div>
+                </details>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label for="departements">Département(s) concerné(s)</label>
+            <select id="departements" name="departements" multiple size="6">
+                {% for d in choices.departements %}
+                <option value="{{ d.id }}" {% if d.id in selection.departements %}selected{% endif %}>{{ d.num_dep }} - {{ d.nom }}</option>
+                {% endfor %}
+            </select>
+            <small class="form-hint">Ctrl/Cmd + clic pour en sélectionner plusieurs. Ils s'ajoutent aux départements du projet.</small>
+        </div>
+
+        <div class="btn-group">
+            <button type="submit" name="action" value="retour" class="btn btn-primary">{% if nb_suivants %}Enregistrer et passer au suivant{% else %}Enregistrer{% endif %}</button>
+            {% if ajout %}
+            <a href="{{ lien_plus_tard }}" class="btn btn-secondary">{% if nb_suivants %}Compléter plus tard (suivant){% else %}Compléter plus tard{% endif %}</a>
+            {% endif %}
+        </div>
+    </form>
+</div>
+
+<div class="card zone-retrait">
+    <form method="POST" action="/projet/{{ projet_id }}/usage/{{ cas.id }}/retirer" class="retrait-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="collectivite_id" value="{{ collectivite_id }}">
+        <input type="hidden" name="suite" value="{{ suite }}">
+        <span class="form-hint">Ajouté par erreur ? Le cas d'usage est retiré de ce projet seulement ; ses informations sont gardées et reviennent s'il est ajouté de nouveau.</span>
+        <button type="submit" class="btn btn-danger btn-sm"
+                data-confirmer="Retirer « {{ selection.nom or cas.nom }} » de ce projet ?">Retirer ce cas d'usage du projet</button>
+    </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/usage.js?v={{ version_statique() }}" defer></script>
+{% endblock %}

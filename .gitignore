@@ -1,5 +1,9 @@
 # Secrets — jamais commités
 .env
+# Données d'exécution locales (registre des sessions révoquées)
+data/
+# Sauvegardes de documents Grist (données personnelles) — jamais commitées
+*.grist
 
 # Python
 __pycache__/
@@ -7,6 +11,11 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+# Couverture de tests (pytest --cov)
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 
 # Matériel de travail (non livré, non versionné — peut contenir des données réelles)
 KIT_REBUILD_V2/

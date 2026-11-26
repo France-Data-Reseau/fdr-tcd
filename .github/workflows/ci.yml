@@ -1,19 +1,46 @@
 # Garde-fou CI (R2 des revues) : rien ne part en déploiement sans cette
-# séquence au vert. S'exécute sur chaque push dès que le dépôt est sur GitHub.
+# séquence au vert. S'exécute sur chaque push (branches ET étiquettes) et sur
+# chaque pull request.
+#
+# - verification : lint, typage, tests Python avec seuil de couverture
+#   (pyproject.toml, [tool.coverage.report]), tests JavaScript (node --test) ;
+# - audit-dependances : vulnérabilités connues des dépendances de production
+#   (pip-audit sur l'export de uv.lock) ;
+# - publication : image Docker (docker-release.yml), UNIQUEMENT après le
+#   succès de « verification », sur main ou sur une étiquette v*.
 name: CI
 
 on:
   push:
   pull_request:
 
+# Moindre privilège : lecture seule du dépôt ; seule la publication de
+# l'image reçoit en plus l'écriture des paquets (job « publication »).
+permissions:
+  contents: read
+
+env:
+  # uv épinglé : même version que celle qui a produit uv.lock
+  UV_VERSION: "0.11.21"
+  NODE_VERSION: "22"
+
 jobs:
   verification:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Installer uv
+      - name: Installer uv (version épinglée)
         uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Installer Node (tests JavaScript)
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Installer les dépendances
         run: uv sync --frozen
@@ -24,10 +51,53 @@ jobs:
       - name: Typage (pyright)
         run: uv run pyright
 
-      - name: Tests (pytest)
-        run: uv run pytest -q
+      - name: Tests et couverture (pytest, seuil dans pyproject.toml)
+        run: uv run pytest -q --cov --cov-report=term
         env:
           GRIST_API_KEY: cle-factice-ci
           GRIST_DOC_ID: doc-factice-ci
           GRIST_SERVER_URL: https://grist.exemple.test
           ENVIRONMENT: test
+
+      - name: Tests JavaScript (node --test)
+        run: node --test tests/js/*.test.mjs
+
+  audit-dependances:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Installer uv (version épinglée)
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Exporter les dépendances de production (uv.lock)
+        run: >-
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt
+          --output-file requirements-audit.txt
+
+      # Échoue si une vulnérabilité connue touche une dépendance de production.
+      # Ne bloque pas la publication (décision à prendre : ajouter ce job aux
+      # « needs » de « publication »). Au 25/11/2026 : 0 vulnérabilité, AUCUNE
+      # exception. Une vulnérabilité sans correctif et sans effet sur
+      # l'application s'ignorerait par --ignore-vuln <ID>, justification en
+      # commentaire ; préférer retirer la dépendance qui l'apporte (c'est ce
+      # qui a été fait pour ecdsa et python-jose).
+      - name: Audit des vulnérabilités connues (pip-audit)
+        run: >-
+          uvx --python 3.11 --from "pip-audit==2.9.0" pip-audit
+          --disable-pip --require-hashes --progress-spinner off
+          -r requirements-audit.txt
+
+  publication:
+    needs: verification
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-release.yml

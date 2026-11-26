@@ -12,7 +12,8 @@ services:
       - ./static:/app/static:ro
       - ./scripts:/app/scripts:ro
     # Mode dev: 1 process avec autoreload. Pas de --workers.
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    # Proxies de confiance : variable FORWARDED_ALLOW_IPS (« * » dans l'image).
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--proxy-headers"]
     networks:
       - fdr_tcd_network
     extra_hosts:
@@ -24,13 +25,18 @@ services:
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
       KC_DB: dev-file
-      KC_HOSTNAME: keycloak.localhost
-      KC_HOSTNAME_PORT: 8080
-      KC_HOSTNAME_STRICT_BACKCHANNEL: "false"
+      # URL publique complète (options d'hôte « v2 » ; KC_HOSTNAME_PORT et
+      # KC_HOSTNAME_STRICT_BACKCHANNEL appartiennent à la version 1 de ces
+      # options, retirée de Keycloak 26). Émetteur des jetons :
+      # http://keycloak.localhost:8080/realms/fdr (= OIDC_ISSUER du README),
+      # utilisé aussi par l'application pour l'échange du code (extra_hosts).
+      KC_HOSTNAME: http://keycloak.localhost:8080
     ports:
       - "8080:8080"
     volumes:
-      - ./fdr-realm.json:/opt/keycloak/data/import/fdr-realm.json
+      # Realm de DÉVELOPPEMENT uniquement (compte de test, mot de passe public
+      # temporaire) — jamais importé sur un Keycloak partagé ou de production
+      - ./fdr-realm.DEV-ONLY.json:/opt/keycloak/data/import/fdr-realm.json:ro
     networks:
       - fdr_tcd_network
 

@@ -5,8 +5,14 @@ présence des tables et des colonnes dont l'application dépend — pas l'absenc
 de colonnes supplémentaires (ajouts inoffensifs).
 
 Usage :
-- CLI : ``uv run python -m scripts.check_grist_schema`` (exit 1 si divergence) ;
-- au démarrage de l'app (lifespan) : log CRITICAL si divergence, sans bloquer.
+- CLI : ``uv run python -m scripts.check_grist_schema`` (exit 1 si divergence,
+  exit 2 si la vérification est impossible : erreur HTTP de Grist) ;
+- au démarrage de l'app (lifespan) puis toutes les 6 h : log CRITICAL si
+  divergence, sans bloquer.
+
+Une erreur HTTP de Grist (500, 429, 401…) n'est PAS une divergence : elle lève
+``VerificationImpossible`` (l'appelant la journalise à part — une panne
+passagère ne doit pas déclencher l'alerte « schéma divergent »).
 """
 
 import logging
@@ -15,6 +21,15 @@ import sys
 from pygrister.api import GristApi
 
 logger = logging.getLogger(__name__)
+
+
+class VerificationImpossible(Exception):
+    """Grist a répondu par une erreur HTTP : schéma non vérifié. Message
+    sobre (ni doc ID, ni URL, ni corps de réponse)."""
+
+    def __init__(self, statut: int, objet: str):
+        super().__init__(f"{objet} illisible (HTTP {statut})")
+        self.statut = statut
 
 # Colonnes minimales requises par l'application, par table.
 SCHEMA_ATTENDU: dict[str, set[str]] = {
@@ -35,8 +50,15 @@ SCHEMA_ATTENDU: dict[str, set[str]] = {
         "connectivites", "themes", "avancement", "partenaires", "dev_interne",
         "solutions", "cas_usages", "echelle", "mutualisation", "soutien", "programmes",
         "contrats", "departements", "region", "documents",
+        # Compilées depuis BDD_UsagesProjets (scripts/migration_usages_projets.py)
+        "usages", "connectivites_compilees", "solutions_compilees",
+        "departements_compiles", "avancement_compile", "region_compilee",
     },
     "BDD_Solutions": {"nom", "type", "partenaire", "projets"},
+    "BDD_UsagesProjets": {
+        "projet", "cas_usage", "departements", "solutions", "connectivites",
+        "avancement", "intitule", "nom", "description",
+    },
     "BDD_Utilisateurs": {
         "nom", "prenom", "email", "organisation", "droits", "collectivite",
         "date_inscription",
@@ -45,12 +67,15 @@ SCHEMA_ATTENDU: dict[str, set[str]] = {
 
 
 def verifier_schema(grist: GristApi) -> list[str]:
-    """Retourne la liste des divergences (vide = schéma conforme)."""
+    """Retourne la liste des divergences (vide = schéma conforme).
+
+    Lève ``VerificationImpossible`` dès la première erreur HTTP (liste des
+    tables ou colonnes d'une table illisibles) : ce n'est pas une divergence."""
     divergences: list[str] = []
 
     status, tables = grist.list_tables()
     if status >= 300:
-        return [f"Impossible de lister les tables (HTTP {status})"]
+        raise VerificationImpossible(status, "Liste des tables")
     tables_reelles = {t["id"] for t in tables}
 
     for table_id, colonnes_attendues in SCHEMA_ATTENDU.items():
@@ -59,8 +84,7 @@ def verifier_schema(grist: GristApi) -> list[str]:
             continue
         status, colonnes = grist.list_cols(table_id, hidden=True)
         if status >= 300:
-            divergences.append(f"Colonnes illisibles : {table_id} (HTTP {status})")
-            continue
+            raise VerificationImpossible(status, f"Colonnes de {table_id}")
         reelles = {c["id"] for c in colonnes}
         for manquante in sorted(colonnes_attendues - reelles):
             divergences.append(f"Colonne absente : {table_id}.{manquante}")
@@ -72,7 +96,11 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     from app.dependencies import get_grist_api
 
-    divergences = verifier_schema(get_grist_api())
+    try:
+        divergences = verifier_schema(get_grist_api())
+    except VerificationImpossible as exc:
+        logger.error("Vérification du schéma impossible : %s", exc)
+        return 2
     if divergences:
         for d in divergences:
             logger.error(d)

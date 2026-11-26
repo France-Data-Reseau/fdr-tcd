@@ -22,7 +22,18 @@ TABLE_PROGRAMMES = "BDD_Programmes"
 TABLE_PROJETS = "BDD_Projets"
 TABLE_REGIONS = "BDD_Regions"
 TABLE_SOLUTIONS = "BDD_Solutions"
+TABLE_USAGES_PROJETS = "BDD_UsagesProjets"
 TABLE_UTILISATEURS = "BDD_Utilisateurs"
+
+# Avancement : ordre de maturité, du moins au plus avancé. Un projet compile
+# l'avancement de son usage le plus avancé (formule Grist avancement_compile).
+AVANCEMENTS = (
+    "Emergence",
+    "Expérimentation",
+    "Déploiement - Passage à l'échelle",
+    "Exploitation partielle",
+    "Exploitation nominale",
+)
 
 # --- Droits : vocabulaire EXCLUSIVEMENT français dans l'application ---
 # « Extention » (sic) : valeur présente dans les données Grist — ne PAS corriger
@@ -95,13 +106,21 @@ class ProjetRecord(TypedDict):
     nom: str
     collectivites_porteuses: NotRequired[list]  # RefList:BDD_Collectivites
     description: NotRequired[str]
+    # Historique (v1) — plus écrit par la V2 : repli des projets sans usage
     connectivites: NotRequired[list]  # RefList:BDD_Connectivites
     themes: NotRequired[Any]  # formule (thèmes des cas d'usage) — jamais écrite
-    avancement: NotRequired[str]
+    avancement: NotRequired[str]  # historique (v1) — plus écrit
     partenaires: NotRequired[list]  # formule (lookup) — jamais écrite
     dev_interne: NotRequired[bool]
-    solutions: NotRequired[list]  # RefList:BDD_Solutions
+    solutions: NotRequired[list]  # historique (v1) — plus écrit
     cas_usages: NotRequired[list]  # formule (lookup) — jamais écrite
+    # Compilés depuis BDD_UsagesProjets — formules, jamais écrites
+    usages: NotRequired[list]
+    connectivites_compilees: NotRequired[list]
+    solutions_compilees: NotRequired[list]
+    departements_compiles: NotRequired[list]  # départements du projet + usages
+    avancement_compile: NotRequired[str]  # l'usage le plus avancé
+    region_compilee: NotRequired[str]
     echelle: NotRequired[str]
     mutualisation: NotRequired[Any]  # ChoiceList
     soutien: NotRequired[str]
@@ -112,6 +131,21 @@ class ProjetRecord(TypedDict):
     documents: NotRequired[list]  # RefList:BDD_Documents
 
 
+class UsageProjetRecord(TypedDict):
+    """Un cas d'usage mis en œuvre dans un projet (BDD_UsagesProjets)."""
+
+    id: int
+    projet: int  # Ref:BDD_Projets
+    cas_usage: int  # Ref:BDD_CasUsages
+    departements: NotRequired[list]  # RefList:BDD_Departements
+    solutions: NotRequired[list]  # RefList:BDD_Solutions
+    connectivites: NotRequired[list]  # RefList:BDD_Connectivites
+    avancement: NotRequired[str]  # Choice (AVANCEMENTS)
+    nom: NotRequired[str]  # nom propre au projet ; vide = nom du cas d'usage
+    description: NotRequired[str]
+    intitule: NotRequired[str]  # formule « Projet · Cas d'usage » — jamais écrite
+
+
 class CasUsageRecord(TypedDict):
     id: int
     nom: str
@@ -119,6 +153,7 @@ class CasUsageRecord(TypedDict):
     projets: NotRequired[list]  # RefList:BDD_Projets
     domaine: NotRequired[str]
     connectivites: NotRequired[list]  # RefList:BDD_Connectivites
+    emoji: NotRequired[str]  # facultative (scripts/emojis_cas_usages.py)
 
 
 class ConnectiviteRecord(TypedDict):

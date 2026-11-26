@@ -1,8 +1,14 @@
 # Architecture technique
 
-> Révisé suite aux revues du 2026-06-12 (`revues/`) : ownership étendu aux lectures (B2),
-> contrainte mono-worker explicitée (D6), règles d'étanchéité des couches, livraison par
-> image Docker (B1 — voir `05_DEPLOIEMENT.md`).
+> **Document de conception historique (juin 2026), corrigé le 25/11/2026 — l'état
+> réel des fichiers est décrit dans [`06_ARBORESCENCE.md`](06_ARBORESCENCE.md), les
+> invariants dans [`AGENTS.md`](../AGENTS.md).** Les sections ci-dessous ont été
+> remises en accord avec le code (performance, cache, routes, livraison) ; la liste
+> de fichiers prévue en juin est remplacée par la table des routes réelles (§3).
+
+> Révisé suite aux revues du 2026-06-12 (dossier `revues/`, hors dépôt) : ownership
+> étendu aux lectures (B2), contrainte mono-worker explicitée (D6), règles
+> d'étanchéité des couches.
 
 ## 1. Vue d'ensemble — couches
 
@@ -15,177 +21,104 @@ Schemas Pydantic (validation formulaires, services/types.py) | Core (config, sé
 
 - **Routes** (`app/api/`) : extraction du formulaire → modèle Pydantic → appel service →
   redirect 303 + flash. Zéro logique métier. Fonctions `def` synchrones (threadpool FastAPI)
-  — exception : la restitution est `async def` (elle
-  parallélise les lectures via `asyncio.to_thread` + `gather`).
-- **Services** (`app/services/`) : règles métier — agrégation restitution, liaisons RefList,
-   workflow de validation des comptes, géo-résolution, OIDC.
+  — exceptions : l'API de la carte (`/api/cartographie/donnees`), `/health` et le flux
+  OIDC sont `async def`.
+- **Services** (`app/services/`) : règles métier — agrégation de la carte, liaisons RefList,
+  usages par projet, workflow de validation des comptes, géo-résolution, OIDC (seul mode
+  de connexion).
 - **Repositories** (`app/repositories/`) : un par table `BDD_*`, pattern repository classique —
-  `Protocol` + implémentation `Grist*Repository(GristApi)`, retours `(status, data)` vérifiés,
-  TypedDicts dans `types.py`. Seule couche qui connaît les noms de colonnes Grist.
-- **Core** (`app/core/`) : config pydantic-settings, sécurité (CSRF, headers, sessions),
-  flash, environnement Jinja2.
-- **Injection** (`app/dependencies.py`) : fabriques `get_*_repository()` / `get_*_service()`
-  en `@lru_cache` + dépendances d'accès (`require_auth` / `require_editor` / `require_admin`
-  / `require_ownership`).
+  `Protocol` + implémentation `Grist*Repository(BaseGristRepository)`, retours
+  `(status, data)` vérifiés, TypedDicts dans `types.py`. Seule couche qui connaît les noms de
+  colonnes Grist.
+- **Core** (`app/core/`) : config pydantic-settings, sécurité (CSRF, en-têtes, sessions,
+  limitation de débit), middlewares (taille des corps, journal d'audit, durées),
+  journaux (masquage Grist), fichiers statiques versionnés, flash, environnement Jinja2.
+- **Injection** (`app/dependencies.py`) : fabriques singletons `get_*_repository()` /
+  `get_*_service()` + dépendances d'accès (`require_auth` / `require_editor` /
+  `require_admin` / `require_collectivite_ownership` / `require_projet_ownership`).
 
-**Règles d'étanchéité et invariants** (inscrits dans `AGENTS.md` pour survivre aux sessions
-futures) :
+**Règles d'étanchéité et invariants** (inscrits dans `AGENTS.md`) :
 1. Les idiomes pygrister/Grist — tuples `(status, data)`, listes `['L', id…]` — ne remontent
-   **jamais** au-dessus des repositories. Si les services les manipulent, l'abstraction est
-   percée et un éventuel remplacement de Grist coûtera le double.
+   **jamais** au-dessus des repositories. Les helpers `ref_ids`, `to_reflist`,
+   `extract_values`, `first_value` de `repositories/base.py` sont la seule porte autorisée.
 2. L'**invalidation du cache vit dans les méthodes d'écriture de `repositories/base.py`**,
-   pas dans les services — sinon chaque nouveau POST est une occasion de l'oublier (bug
-   « données périmées 5 min » très coûteux à diagnostiquer).
+   pas dans les services — sinon chaque nouveau POST est une occasion de l'oublier.
 3. **Grist n'a pas de transactions** : une création multi-tables (projet + liaisons) peut
    échouer à mi-chemin. Les services écrivent dans un ordre qui minimise les états
-   incohérents (sous-objets/liaisons d'abord ou parent d'abord selon le sens des références)
-   et journalisent l'état atteint en cas d'échec partiel.
-4. **Mono-worker = invariant** (D6) : cache mémoire et compteurs slowapi reposent sur
-   « 1 process ». `CMD` uvicorn sans `--workers` ; passer à N workers imposerait un magasin
-   partagé (Redis) pour ces mécanismes.
-5. `require_ownership` s'applique aux routes paramétrées de complétion **en lecture (GET)
-   comme en écriture (POST)** pour les Éditeurs (B2) ; hors périmètre → **404**.
+   incohérents et journalisent l'état atteint en cas d'échec partiel.
+4. **Mono-worker = invariant** (D6) : cache mémoire, verrous d'écriture par table et
+   compteurs de limitation de débit reposent sur « 1 process ». `CMD` uvicorn sans
+   `--workers`.
+5. Contrôle de périmètre (anti-IDOR) sur les routes paramétrées de contribution **en
+   lecture (GET) comme en écriture (POST)** pour les Éditeurs (B2) ; hors périmètre → **404**.
 
 ## 2. Choix techniques justifiés
 
 | Sujet | Choix | Justification |
 |---|---|---|
-| Framework | FastAPI + Jinja2 + uvicorn (Python 3.11) | Iso-v1 : templates réutilisés tels quels. |
-| Client Grist | **pygrister 0.9.x** | Choix de Victor ; pattern repository éprouvé. Synchrone : compensé (voir Performance). `requests.Session` injectée pour timeouts + retries bornés. |
-| Config | pydantic-settings (`core/config.py`) | Tout en `.env`, y compris l'URL Grist (en dur dans la v1 — corrigé). **Refus de démarrer en prod sans `SECRET_KEY`**. |
-| Validation | Pydantic v2, un modèle par formulaire (`services/types.py`) | Types, longueurs max, emails/URLs valides, listes d'IDs entiers (faiblesse v1 n°4). |
-| Cache | TTL mémoire 5 min, 2 niveaux : (a) tables de référence + choix `widgetOptions` ; (b) payload restitution dérivé. **Invalidation ciblée par table** après écriture | La v1 rechargeait TOUT le cache après chaque POST. 1 worker uvicorn → pas besoin de Redis. |
-| Performance | Routes sync en threadpool ; restitution : lectures enveloppées dans `asyncio.to_thread` + `gather` (8 tables en parallèle) ; index `id → record` en mémoire ; coordonnées lues depuis Grist | Pas de N+1 ; échelle réelle : ~260 collectivités, 154 projets. **Risque accepté** (revue Gemini) : sous forte charge, le threadpool peut saturer (GIL + désérialisation JSON) ; surveiller les temps de réponse de `/restitution` — l'issue de secours est un client httpx async derrière les mêmes Protocols, sans toucher aux services. |
-| Anti-IDOR | Dépendance centralisée `require_ownership` sur TOUTE route paramétrée de complétion — **lectures GET comprises** (B2) ; hors périmètre → 404 | Faiblesse v1 n°3 : contrôle au cas par cas → généralisé. Les pages de complétion affichent les contacts (emails/téléphones) : sans contrôle des GET, l'énumération d'IDs reconstituerait l'annuaire. |
-| Rate limiting | slowapi : inscription, demande d'élévation, API restitution (modéré). Uvicorn `--proxy-headers --forwarded-allow-ips` + key function sur l'IP transmise (S3 — sinon limites globales derrière Caddy) | Faiblesse v1 n°1. |
-| Lint/typage | ruff + pyright + pre-commit | Critère d'acceptation. |
-| Docker | python:3.11-slim, non-root, `HEALTHCHECK` sans I/O externe (sonde `python -c`, slim n'a pas curl), `ARG GIT_SHA` exposé par `/health`, CMD mono-worker + `--proxy-headers`. **Livraison par image** (`docker save`/`load`) — build local, jamais sur le VPS | Corrige B1 (plan wheels incohérent) ; le piège PyPI/IPv6 disparaît du chemin critique ; ce qui tourne = ce qui a été testé. |
-| Géocodage | Logique `geo_resolver` v1 conservée à l'identique ; départements injectés depuis `BDD_Departements` (le module `data_lists` v1 codé en dur disparaît) ; httpx async + sémaphore, timeout 10 s | Coordonnées stockées dans Grist en priorité ; on ne géocode que les nouveaux cas ; échec géocodage ≠ échec de page. |
+| Framework | FastAPI + Jinja2 + uvicorn (Python 3.11) | Iso-v1 : templates repris. |
+| Client Grist | **pygrister 0.9.x** | Pattern repository éprouvé. Synchrone : compensé (voir Performance). `requests.Session` injectée : délais (connexion 5 s, lecture 10 s jamais relancée, échéance totale par appel de 20 s — `GRIST_TIMEOUT_TOTAL` — qui coupe une réponse livrée au goutte-à-goutte), relances bornées (connexion impossible ; 502/503/504 sur les lectures seulement), pool de 8 connexions avec attente bornée, client thread-safe. |
+| SSO OIDC | httpx (découverte, JWKS, échange du code) + **PyJWT** pour l'id_token (`services/oidc_service.py`) | Bibliothèque maintenue, appuyée sur `cryptography`. Contrôle explicite : signature par `kid`, algorithmes asymétriques seulement, `iss`/`aud`/dates, rotation des clés (`02_AUTHENTIFICATION.md` §3). Remplace depuis le 25/11/2026 une bibliothèque OIDC non maintenue dont les dépendances avaient des vulnérabilités sans correctif. |
+| Config | pydantic-settings (`core/config.py`) | Tout en `.env`, y compris l'URL Grist. **Refus de démarrer en prod sans `SECRET_KEY` d'au moins 32 caractères, ni sans SSO configuré (`OIDC_ISSUER`, `OIDC_CLIENT_ID`), ni avec une variable Grist vide, ni sans `APP_PUBLIC_URL` en https hors localhost.** Liste complète : `.env.example`. |
+| Validation | Pydantic v2, un modèle par formulaire (`services/types.py`) | Types, longueurs max, emails/URLs valides, listes d'IDs entiers. Références inexistantes ignorées à l'écriture. |
+| Cache | Cache TTL mémoire **des tables** (5 min, `CACHE_TTL_SECONDS`), choix `widgetOptions` compris. Invalidation ciblée par table après écriture (et tables dont des formules dépendent). Lecture unique par table quand aucune copie fraîche n'existe ; mode dégradé : dernière copie de moins d'une heure servie si Grist est en panne. Une écriture refusée (panne) ne supprime pas cette copie : elle force seulement la relecture ; seule une écriture confirmée l'invalide. **Pas de cache du payload de la carte** : il est recalculé à chaque appel à partir des tables en cache. | La v1 rechargeait TOUT le cache après chaque POST. 1 worker uvicorn → pas besoin de Redis. |
+| Performance | Routes sync en threadpool. Carte : **9 tables** lues en parallèle (`asyncio.to_thread` + `gather`) — collectivités, projets, cas d'usage, usages, partenaires, programmes, documents, connectivités, départements — servies par le cache ; index construits à chaque calcul (dictionnaires par id) ; coordonnées lues depuis Grist, géocodage borné (3 s, 5 appels simultanés au plus, cache positif et négatif de 10 min) pour les collectivités sans coordonnées stockées, avec ou sans projet (la mini-carte « Ma Collectivité » se centre sur chacune). Durée de chaque appel `/api/*` journalisée (`DUREE_API`). | Pas de N+1. Échelle réelle (23/11/2026) : 258 collectivités, 155 projets, 375 usages ; payload ≈ 230 Kio (≈ 29 Kio compressé), construit en quelques millisecondes à chaud. Au-delà d'environ 10 fois ce volume, le modèle « tout relire, tout recalculer » plafonne : la piste est de mémoïser le payload avec un ETag, sans toucher aux services. |
+| Anti-IDOR | Dépendances centralisées `require_collectivite_ownership` / `require_projet_ownership` sur TOUTE route paramétrée de contribution — **lectures GET comprises** (B2) ; hors périmètre → 404 | Contrôle au cas par cas de la v1 → généralisé. |
+| Limitation de débit | slowapi par IP : `GET /auth/sso` et `GET /auth/callback` (20/min, `LIMITE_SSO`), `POST /inscription`, `POST /demande-modification` (5/min), `/api/cartographie/donnees` (30/min). uvicorn `--proxy-headers`, proxies de confiance dans `FORWARDED_ALLOW_IPS` (IP de nginx-proxy, exigée par `docker-compose.prod.yml` ; sinon limites globales ou contournables derrière le proxy). IPv6 regroupée par préfixe /64. | Faiblesse v1 n°1. |
+| Lint/typage/tests | ruff + pyright + pre-commit ; CI GitHub Actions : pytest avec seuil de couverture, tests JavaScript `node --test`, audit `pip-audit` ; image publiée seulement après le succès des contrôles ([`04_TESTS.md`](04_TESTS.md)) | Critère d'acceptation. |
+| Docker | python:3.11-slim, uv épinglé, non-root, code en lecture seule (seul `/app/data` appartient à l'utilisateur), `HEALTHCHECK` sans I/O externe, `ARG GIT_SHA` exposé par `/health`, CMD mono-worker + `--proxy-headers`. Livraison : la CI publie l'image dans GHCR après le succès des contrôles ; la plateforme FNCCR la tire et la lance derrière nginx-proxy ([`05_DEPLOIEMENT.md`](05_DEPLOIEMENT.md)). | Ce qui tourne = ce qui a été testé ; la version est visible. |
+| Géocodage | Logique `geo_resolver` v1 conservée ; départements et régions lus dans `BDD_Departements` / `BDD_Regions` ; coordonnées géocodées **à l'enregistrement** de la fiche collectivité et stockées dans Grist | Échec de géocodage ≠ échec de page. |
 
-**Pièges Grist intégrés** (BRIEF §5) : batching PATCH à champs homogènes avec repli unitaire
-(n°2) ; helpers `ref_ids`/`to_reflist` `['L', id…]` (n°3) ; champs formule jamais écrits (n°5) ;
-extraction tolérante listes/scalaires (n°6) ; choix lus depuis `widgetOptions` (n°7) ;
-toute éventuelle migration de schéma passerait par l'API, jamais l'interface (n°1).
+**Pièges Grist intégrés** : batching PATCH à champs homogènes avec repli unitaire ;
+helpers `ref_ids`/`to_reflist` `['L', id…]` ; champs formule jamais écrits ; extraction
+tolérante listes/scalaires ; choix lus depuis `widgetOptions` ; RefList relues sans cache
+et sous verrou de table avant modification ; toute migration de schéma passe par l'API,
+jamais l'interface. Hors de `app/repositories/`, seuls les helpers `ref_ids`,
+`to_reflist`, `extract_values`, `first_value` et l'exception `GristError` sont permis,
+dans un périmètre figé vérifié par `tests/unit/test_etancheite_couches.py` (voir
+`AGENTS.md`).
 
-**Assainissements sans impact visuel** (templates par ailleurs repris tels quels) :
-1. **Tout** le JS inline est externalisé — inventaire réel (S7) : `restitution.html` (2 blocs,
-   ~35 Ko) → `static/js/restitution.js` ; `base.html`, `accueil.html`, `cas_usage.html`
-   (1 bloc + 1 handler `onclick`) → `static/js/app.js`. Comportement identique, et la CSP
-   peut alors interdire `unsafe-inline` pour les scripts.
-2. Leaflet 1.9.4 auto-hébergé dans `static/vendor/` (plus de CDN unpkg) ; les **tuiles**
-   restent servies par OpenStreetMap (comme en v1) → autorisé dans `img-src`.
-3. `scripts/check_grist_schema.py` est aussi exécuté **au démarrage de l'app** (lifespan) :
-   si le schéma Grist réel diverge de `SCHEMA_GRIST.md`, log CRITICAL immédiat — on ne
-   découvre pas une colonne renommée via les retours utilisateurs (revue Gemini).
+**Assainissements sans impact visuel** (templates par ailleurs repris) :
+1. **Tout** le JS inline est externalisé dans `static/js/` (`app.js`, `restitution.js`,
+   `accueil.js`, `cas_usage.js`, `usage.js`) : la CSP interdit tout script inline
+   (garde-fou sur les sources : `tests/unit/test_garde_fou_csp.py`). L'échappement
+   (`esc`, `escAttr`, `urlSure`) et les filtres de la carte sont des fonctions pures
+   isolées dans `securite_html.js` et `filtres_restitution.js`, chargés avant
+   `restitution.js` et testés sous Node (`tests/js/`).
+2. Leaflet 1.9.4 auto-hébergé dans `static/vendor/` ; police Inter auto-hébergée dans
+   `static/fonts/` ; les **tuiles** restent servies par OpenStreetMap → autorisé dans
+   `img-src`.
+3. `scripts/check_grist_schema.py` tourne aussi **en tâche de fond au démarrage, puis
+   toutes les 6 h** : si une table ou une colonne de `SCHEMA_ATTENDU` manque, journal
+   `CRITICAL` — on ne découvre pas une colonne renommée via les retours utilisateurs.
+   Une erreur HTTP de Grist pendant le contrôle n'est pas une divergence (`WARNING`,
+   ou `ERROR` sur clé refusée / document introuvable).
 
-## 3. Liste exhaustive des fichiers
+## 3. Routes réelles
 
-```
-app_fdr_v2/
-├── pyproject.toml               — deps prod+dev (uv), config ruff/pytest
-├── uv.lock                      — versions verrouillées
-├── .python-version              — 3.11
-├── .pre-commit-config.yaml      — ruff + pyright avant commit
-├── pyrightconfig.json           — typage statique sur app/
-├── .env.example                 — toutes les variables documentées, zéro secret
-├── .gitignore / .dockerignore   — .env, caches, kit exclus
-├── README.md                    — installation, structure, exploitation, déploiement, limites
-│                                  assumées (mono-worker, couplage Grist, pas de transactions)
-├── AGENTS.md                    — règles projet pour les sessions futures : étanchéité des
-│                                  couches, invalidation cache dans base.py, mono-worker,
-│                                  « Extention » = valeur de données à ne pas corriger
-├── Dockerfile                   — slim, non-root, healthcheck python -c (sans I/O externe),
-│                                  ARG GIT_SHA, CMD mono-worker + --proxy-headers
-│
-├── app/
-│   ├── __init__.py
-│   ├── main.py                  — logging + app FastAPI + middlewares + include_router (fin) ;
-│   │                              lifespan : vérification du schéma Grist (CRITICAL si divergence)
-│   ├── dependencies.py          — fabriques @lru_cache (settings, repos, services) + dépendances
-│   │                              d'accès : require_auth / require_editor / require_admin / require_ownership
-│   ├── core/
-│   │   ├── __init__.py
-│   │   ├── config.py            — Settings pydantic-settings ; refus de démarrer en prod sans
-│   │   │                          SECRET_KEY NI SMTP_* (vital pour l'auth)
-│   │   ├── security.py          — middleware headers (CSP stricte, X-Content-Type-Options,
-│   │   │                          Referrer-Policy — HSTS laissé à Caddy), CSRF, helpers session
-│   │   │                          (identité seule, rôle re-résolu à chaque requête), key function
-│   │   │                          rate-limit (IP transmise par le proxy), salts signés distincts
-│   │   ├── flash.py             — messages flash en session (succès/erreur)
-│   │   └── templating.py        — env Jinja2 (autoescape) + globals v1 (grist_field, ref_ids_of, csrf)
-│   ├── api/
-│   │   ├── __init__.py
-│   │   ├── auth.py              — /login, /auth/sso, /auth/callback,
-│   │   │                          /inscription, /acces-refuse, /logout, /demande-modification
-│   │   ├── menu.py              — / (tuiles par rôle, pastille « En attente ») + /health
-│   │   ├── admin.py             — /admin (console) + POST /admin/utilisateur/{id}
-│   │   ├── completion.py        — /completion (Éditeur → redirigé sur SA collectivité)
-│   │   ├── collectivites.py     — GET/POST /collectivite/nouveau, /collectivite/{id}
-│   │   ├── projets.py           — GET/POST /projet/nouveau, /projet/{id}
-│   │   ├── sous_objets.py       — GET/POST /projet/{id}/{cas-usage|partenaire|programme|document|contact}/nouveau
-│   │   └── restitution.py       — GET /restitution + GET /api/restitution/donnees (401 sans session)
-│   ├── repositories/
-│   │   ├── __init__.py
-│   │   ├── grist_session.py     — requests.Session partagée : timeout global, retries bornés (urllib3
-│   │   │                          Retry), pool_maxsize ≥ 8 (lectures parallèles), erreurs reformulées
-│   │   │                          sans doc ID ; la clé API ne sort jamais d'ici
-│   │   ├── cache.py             — cache TTL 5 min (tables de réf + choix widgetOptions) + invalidation par table
-│   │   ├── types.py             — TypedDicts des records des 12 tables BDD_*
-│   │   ├── base.py              — CRUD générique sur GristApi : helpers ref_ids/to_reflist/extraction
-│   │   │                          tolérante, batching PATCH homogène + repli unitaire, status vérifiés
-│   │   ├── utilisateur_repository.py   — recherche par email (insensible casse), création « En attente »,
-│   │   │                                 maj droits, normalisation droits anglais→français à la lecture
-│   │   ├── collectivite_repository.py  — CRUD + projets liés (RefList directe + recherche inverse)
-│   │   ├── projet_repository.py        — CRUD projets + liaison collectivité porteuse
-│   │   ├── reference_repository.py     — lectures cachées : connectivités, départements, contrats, solutions
-│   │   ├── cas_usage_repository.py     — cas d'usage groupés par thème, liaison multi-projets
-│   │   ├── partenaire_repository.py    — partenaires (+ add_to_reflist Projets)
-│   │   ├── programme_repository.py     — programmes (+ add_to_reflist projet_s_)
-│   │   ├── document_repository.py      — documents (Ref simple projet)
-│   │   └── contact_repository.py       — contacts (projet_s_ = Text → nom du projet, comportement v1)
-│   └── services/
-│       ├── __init__.py
-│       ├── types.py             — modèles Pydantic des formulaires (Inscription, Collectivite,
-│       │                          Projet, CasUsage, Partenaire, Programme, Document, Contact, AdminUpdate),
-│       │                          HttpUrl sur tous les champs URL (anti `javascript:`), constante DROITS
-│       │                          (5 valeurs françaises ; « Extention » commentée : valeur de données)
-│       ├── auth_service.py      — mapping email→rôle (BDD_Utilisateurs), workflow En attente/élévation,
-│       │                          réponses neutres anti-énumération
-│       ├── oidc_service.py      — flux OIDC Authorization Code + PKCE (S256), validation id_token,
-│       │                          vérification email_verified, callback robuste
-│       ├── admin_service.py     — tri utilisateurs, validation/refus, garde-fou anti-auto-rétrogradation
-│       ├── collectivite_service.py — règles création/édition (formules dep→num_dep/reg jamais écrites)
-│       ├── projet_service.py    — création/édition projet + agrégation des sous-formulaires
-│       ├── restitution_service.py — agrège carte/donuts/pills/tableau (to_thread + gather, index mémoire),
-│       │                          payload JSON identique v1, cache TTL 5 min invalidé sur écriture
-│       ├── geo_service.py       — port de geo_resolver v1 (mêmes règles), départements injectés depuis Grist
-│       ├── geocode_client.py    — api-adresse.data.gouv.fr : timeout 10 s, validation départementale, cache
-│       └── notification_service.py — SMTP : notifications admin (dormant si non configuré)
-│
-├── templates/                   — les 15 templates v1 repris de reference_ui/ (base, login, inscription,
-│                                  acces_refuse, menu, admin, accueil, collectivite, projet_form, cas_usage,
-│                                  partenaire, programme, document, contact, restitution) — UX inchangée —
-│                                  + mentions_legales.html (RGPD — contenu à fournir par Victor)
-├── static/
-│   ├── style.css                — CSS v1 inchangé
-│   ├── logo.jpg                 — logo FNCCR v1
-│   ├── js/restitution.js        — JS de la page restitution externalisé (comportement identique)
-│   ├── js/app.js                — petits scripts inline de base/accueil/cas_usage externalisés (CSP)
-│   └── vendor/leaflet/          — Leaflet 1.9.4 auto-hébergé (js + css + images)
-│
-├── scripts/
-│   ├── check_grist_schema.py    — compare (lecture seule) le schéma Grist réel à SCHEMA_GRIST.md ;
-│   │                              aussi appelé au démarrage de l'app (log CRITICAL si divergence)
-│   ├── export_grist.py          — export daté du document Grist (.grist + xlsx via l'API) — à lancer
-│   │                              avant go-live et avant tout script one-shot (sauvegarde D1)
-│   └── nettoyage_droits.py      — [optionnel, sur accord Victor] migration droits anglais→français
-│                                  via l'API ; dry-run par défaut, exécution sur double confirmation
-│
-└── tests/                       — voir 04_TESTS.md
-    ├── conftest.py              — fixtures + cache_clear() des fabriques @lru_cache (isolation)
-   ├── unit/   (fichiers : repositories, cache, auth, geo, restitution, oidc)
-    └── api/    (9 fichiers : auth, accès, IDOR (GET+POST), CSRF, headers, rate limit, admin,
-                 CRUD, API restitution)
-```
+| Méthode et chemin | Accès | Module |
+|---|---|---|
+| `GET`/`HEAD /health` | public (vivacité, sans Grist) | `menu.py` |
+| `GET /favicon.ico` | public ; 204 sans contenu (pas d'icône, comme la v1 ; évite une erreur 404 dans la console) | `menu.py` |
+| `GET /` | session | `menu.py` |
+| `GET /login` | public ; bouton SSO seul (aucun formulaire d'identifiants, pas de `POST /login`) | `auth.py` |
+| `GET /auth/sso`, `GET /auth/callback` | SSO configuré (404 sinon) ; 20/min par IP | `auth.py` |
+| `GET`/`POST /inscription` | 404 tant que `INSCRIPTION_OUVERTE` vaut `false` | `auth.py` |
+| `GET /acces-refuse` | public | `auth.py` |
+| `POST /demande-modification` | session ; CSRF ; 5/min | `auth.py` |
+| `POST /logout` (`GET /logout` → `/`) | CSRF si session ; `Clear-Site-Data: "cache"` (la carte, cachable, n'est plus réaffichée par un retour arrière) | `auth.py` |
+| `GET /admin`, `POST /admin/utilisateur/{user_id}` | Administrateur | `admin.py` |
+| `GET /contribution` | Éditeur (redirigé sur sa collectivité), Administrateur | `completion.py` |
+| `GET`/`POST /collectivite/nouveau`, `/collectivite/{record_id}` | Éditeur dans son périmètre, Administrateur | `collectivites.py` |
+| `GET`/`POST /projet/nouveau`, `/projet/{record_id}` | idem | `projets.py` |
+| `GET`/`POST /projet/{projet_id}/cas-usage/nouveau` | idem | `sous_objets.py` |
+| `GET`/`POST /projet/{projet_id}/usage/{cas_id}` | idem (formulaire d'usage) | `sous_objets.py` |
+| `POST /projet/{projet_id}/usage/{cas_id}/retirer` | idem (délie le cas, rien n'est supprimé) | `sous_objets.py` |
+| `GET`/`POST /projet/{projet_id}/partenaire/nouveau`, `…/programme/nouveau`, `…/document/nouveau` | idem | `sous_objets.py` |
+| `GET /cartographie` | session (hors « En attente ») ; `Cache-Control: private, no-cache`, seule page connectée sans `no-store` (retour arrière sur la carte restauré par le navigateur, Firefox compris, filtres et onglet conservés) | `restitution.py` |
+| `GET /api/cartographie/donnees` | session (401 JSON sinon, en `no-store`) ; 30/min ; `Cache-Control: private, no-cache` (même raison) | `restitution.py` |
+| `/static/…` | public ; `immutable` quand l'URL porte `?v=` | `core/statiques.py` |
 
-≈ 70 fichiers. Aucune fixture ne contiendra de données réelles du kit (jeux synthétiques uniquement).
+Aucune route de documentation d'API (`/docs`, `/openapi.json` : 404). Arborescence
+complète et rôle de chaque fichier : [`06_ARBORESCENCE.md`](06_ARBORESCENCE.md).
+Aucune donnée réelle dans les fixtures (jeux synthétiques uniquement).

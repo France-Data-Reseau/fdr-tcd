@@ -1,9 +1,21 @@
 # Proposition d'architecture V2 — Synthèse pour revue
 
-> Statut : **en attente de validation explicite de Victor** — aucun code écrit.
-> Dernière mise à jour : 2026-06-12 — **intègre les deux revues du dossier `revues/`**
-> (retours_gemini.md, revue-claude.md) : les 2 constats bloquants et l'ensemble des points
-> importants/recommandés ont été traités dans les documents.
+> **Document de conception historique (juin 2026) — l'état réel est décrit dans
+> le [`README.md`](../README.md) (index), [`AGENTS.md`](../AGENTS.md),
+> [`MAINTENANCE.md`](../MAINTENANCE.md) et [`06_ARBORESCENCE.md`](06_ARBORESCENCE.md).**
+> Ce document est conservé pour la trace des décisions. Il est **périmé** sur
+> plusieurs points : l'architecture a été validée et entièrement codée (la
+> mention « aucun code écrit » ci-dessous date de juin 2026) ; Grist compte
+> 13 tables, et non 12 ; la livraison par `docker save`/`load` n'a jamais servi
+> (la plateforme FNCCR tire une image GHCR, voir `05_DEPLOIEMENT.md`) ; les
+> contacts ont été retirés ; le droit `Lecteur` remplace `Visiteur` ; le SSO OIDC
+> est le seul mode de connexion ; HSTS est posé par le proxy frontal de la cible
+> (nginx-proxy) et non par Caddy.
+
+> Statut d'origine (12/06/2026) : en attente de validation explicite de Victor — aucun code écrit.
+> Ce document intégrait les deux revues d'architecture de juin 2026 (dossier
+> `revues/`, hors dépôt) : les 2 constats bloquants et l'ensemble des points
+> importants/recommandés y étaient traités.
 
 ## Documents du dossier
 
@@ -20,7 +32,7 @@
 | Constat | Réponse |
 |---|---|
 | **B1** — chaîne de livraison `wheels/` incohérente (build VPS impossible) | **Livraison par image** : build + tests en local, `docker save` → `scp` → `docker load`, compose en `image:`. Le VPS ne contacte plus jamais PyPI (`05`) |
-| **B2** — anti-IDOR limité aux écritures → annuaire des contacts siphonnable par GET | `require_ownership` étendu aux **GET paramétrés de complétion** ; hors périmètre → **404** ; cas GET ajoutés aux tests (`01`, `03`, `04`) |
+| **B2** — anti-IDOR limité aux écritures → annuaire des contacts siphonnable par GET | Dépendances anti-IDOR (`require_collectivite_ownership` et `require_projet_ownership` dans le code ; `require_ownership` dans la conception) étendues aux **GET paramétrés de complétion** ; hors périmètre → **404** ; cas GET ajoutés aux tests (`01`, `03`, `04`) |
 | **S1/S2** — flux d'auth fragile | Auth unifiée sur OIDC Authorization Code + PKCE (`S256`) ; `state`/`nonce`/`code_verifier` en session ; URL de callback bâtie sur `APP_PUBLIC_URL` (`02`) |
 | **S3** — rate limiting aveugle derrière Caddy | uvicorn `--proxy-headers --forwarded-allow-ips` + key function sur l'IP transmise, testé avec `X-Forwarded-For` (`01`, `03`, `04`) |
 | **S4** — erreurs d'auth non maîtrisées | Démarrage SSO robuste : indisponibilité IdP/metadata => retour login avec message sobre, sans 500 (`02`) |
@@ -47,7 +59,7 @@
 - **Mono-worker + cache mémoire** : passage à N workers impossible sans magasin partagé
   (Redis) — verrouillé et documenté (D6).
 - **Grist sans transactions** : écritures multi-tables ordonnancées pour minimiser les états
-  incohérents ; pas de rollback possible (revue Claude).
+  incohérents ; pas de rollback possible (revues de juin 2026).
 - Couplage repository↔Grist intime (RefList, batching) : c'est le rôle de cette couche ;
   les services n'en voient rien (frontière testée).
 

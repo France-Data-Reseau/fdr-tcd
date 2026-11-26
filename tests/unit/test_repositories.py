@@ -90,6 +90,30 @@ def test_update_invalide_le_cache(repo):
     assert repo.get(1)["nom"] == "Alpha2"
 
 
+class RepoAvecDependante(BaseGristRepository[dict]):
+    table_id = "BDD_Test"
+    tables_dependantes = ("BDD_Formules",)
+
+
+def test_ecriture_invalide_aussi_les_tables_dependantes(fake_grist, cache):
+    """Des colonnes formule d'une autre table dépendent de celle-ci : leur
+    cache doit tomber aussi, sinon valeurs calculées périmées jusqu'au TTL."""
+    fake_grist.records["BDD_Test"] = [{"id": 1, "nom": "Alpha"}]
+    cache.set("BDD_Formules", [{"id": 1, "calcul": "ancien"}])
+    RepoAvecDependante(fake_grist, cache).update(1, {"nom": "Alpha2"})
+    assert cache.get("BDD_Formules") is None
+
+
+def test_echec_d_ecriture_invalide_quand_meme(repo, fake_grist, cache):
+    """Une écriture en erreur (ex. délai dépassé) a pu être appliquée par
+    Grist : le cache ne doit pas continuer à servir l'ancienne version."""
+    repo.list_all()
+    fake_grist.statuts_forces["update_records"] = 500
+    with pytest.raises(GristError):
+        repo.update(1, {"nom": "Alpha2"})
+    assert cache.get("BDD_Test") is None
+
+
 def test_add_to_reflist_sans_ecraser(repo, fake_grist):
     repo.add_to_reflist(1, "refs", 9)
     assert repo.get(1)["refs"] == ["L", 2, 3, 9]
@@ -98,6 +122,21 @@ def test_add_to_reflist_sans_ecraser(repo, fake_grist):
 def test_add_to_reflist_deja_present_sans_ecriture(repo, fake_grist):
     repo.add_to_reflist(1, "refs", 2)
     assert not [c for c in fake_grist.calls if c[0] == "update_records"]
+
+
+def test_remove_from_reflist_relit_sans_cache_et_garde_le_reste(repo, fake_grist):
+    repo.list_all()  # version en cache : refs = [2, 3]
+    # Ajout fait entre-temps par quelqu'un d'autre, directement dans Grist
+    fake_grist.records["BDD_Test"][0]["refs"] = ["L", 2, 3, 7]
+    assert repo.remove_from_reflist(1, "refs", 2) is True
+    assert repo.get(1)["refs"] == ["L", 3, 7]  # le 7 n'est pas perdu
+
+
+def test_remove_from_reflist_absent_sans_ecriture(repo, fake_grist):
+    assert repo.remove_from_reflist(1, "refs", 99) is False
+    assert not [c for c in fake_grist.calls if c[0] == "update_records"]
+    with pytest.raises(GristError):
+        repo.remove_from_reflist(42, "refs", 2)
 
 
 # --- Batching PATCH homogène + repli unitaire (piège n°2) ---

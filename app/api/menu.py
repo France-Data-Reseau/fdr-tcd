@@ -5,9 +5,8 @@ test de vivacité utilisé par le HEALTHCHECK Docker — une panne amont ne doit
 pas provoquer de redémarrage en boucle d'une app saine.
 """
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 
-from app.core.config import Settings
 from app.core.templating import render
 from app.dependencies import (
     get_settings,
@@ -23,9 +22,19 @@ from app.repositories.types import (
 router = APIRouter()
 
 
-@router.get("/health")
-def health(settings: Settings = Depends(get_settings)) -> dict:
-    return {"statut": "ok", "version": settings.GIT_SHA}
+@router.api_route("/health", methods=["GET", "HEAD"])
+async def health() -> dict:
+    # async et sans dépendance synchrone : ne passe jamais par le pool de
+    # threads (répond même quand Grist sature ce pool). HEAD accepté (sondes).
+    return {"statut": "ok", "version": get_settings().GIT_SHA}
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    # Requête automatique des navigateurs : l'application n'a pas d'icône
+    # d'onglet (comme la v1). 204 au lieu de 404 : même rendu (icône par
+    # défaut), sans erreur « Failed to load resource » dans la console.
+    return Response(status_code=204)
 
 
 @router.get("/")

@@ -1,20 +1,31 @@
-"""CSRF : tout POST sans jeton (ou avec un jeton invalide) est rejeté en 403."""
+"""CSRF : tout POST sans jeton (ou avec un jeton invalide) est rejeté en 403.
+
+Le seul POST anonyme est /inscription, fermée par défaut (404) : les tests
+l'ouvrent explicitement (``INSCRIPTION_OUVERTE``).
+"""
 
 import pytest
 
-from tests.conftest import connecter
+from app import dependencies
+from tests.conftest import connecter, extraire_csrf
 
 POSTS_PUBLICS = ["/inscription"]
 
 
+@pytest.fixture
+def inscription_ouverte(monkeypatch):
+    monkeypatch.setenv("INSCRIPTION_OUVERTE", "true")
+    dependencies.get_settings.cache_clear()
+
+
 @pytest.mark.parametrize("route", POSTS_PUBLICS)
-def test_post_sans_csrf_rejete(client, route):
+def test_post_sans_csrf_rejete(client, inscription_ouverte, route):
     reponse = client.post(route, data={"email": "x@exemple.fr", "token": "t"})
     assert reponse.status_code == 403
 
 
 @pytest.mark.parametrize("route", POSTS_PUBLICS)
-def test_post_avec_csrf_invalide_rejete(client, route):
+def test_post_avec_csrf_invalide_rejete(client, inscription_ouverte, route):
     client.get("/login")  # ouvre une session avec un vrai jeton
     reponse = client.post(
         route, data={"email": "x@exemple.fr", "token": "t", "csrf_token": "falsifie"}
@@ -34,16 +45,13 @@ def test_headers_de_securite_presents(client):
     assert "'self'" in reponse.headers["Content-Security-Policy"]
     assert reponse.headers["X-Content-Type-Options"] == "nosniff"
     assert reponse.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
-    # HSTS appartient à Caddy (un seul émetteur par header)
+    # HSTS appartient au proxy frontal (un seul émetteur par header)
     assert "Strict-Transport-Security" not in reponse.headers
 
 
-def test_rate_limit_inscription(client):
+def test_rate_limit_inscription(client, inscription_ouverte):
     """5/minute sur l'inscription : la 6e tentative est refusée (429)."""
-    from tests.conftest import extraire_csrf
-
-    page = client.get("/inscription")
-    csrf = extraire_csrf(page.text)
+    csrf = extraire_csrf(client.get("/inscription").text)
     donnees = {
         "prenom": "A", "nom": "B", "email": "spam@exemple.fr",
         "organisation": "", "collectivite": "0", "csrf_token": csrf,

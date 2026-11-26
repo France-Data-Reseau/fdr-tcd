@@ -2,6 +2,7 @@
 
 import logging
 
+from app.core.audit import journaliser
 from app.repositories.types import (
     DROIT_ADMINISTRATEUR,
     DROIT_EN_ATTENTE,
@@ -49,10 +50,20 @@ class AdminService:
         """
         if user_id == admin.get("id") and droits != DROIT_ADMINISTRATEUR:
             return False, "Vous ne pouvez pas retirer votre propre rôle Administrateur."
-        if self._utilisateurs.get(user_id) is None:
+        compte = self._utilisateurs.get(user_id)
+        if compte is None:
             return False, "Utilisateur introuvable."
+        droits_avant = str(compte.get("droits") or "")  # lu AVANT l'écriture
         fields: dict = {"collectivite": collectivite_id}
         if droits in DROITS_ATTRIBUABLES:
             fields["droits"] = droits
         self._utilisateurs.update(user_id, fields)
+        if "droits" in fields and fields["droits"] != droits_avant:
+            # Journal d'audit : identifiants techniques seulement, aucun email
+            journaliser(
+                "DROITS_MODIFIES",
+                compte=user_id,
+                droits=f"{droits_avant} -> {fields['droits']}",
+                admin=admin.get("id", ""),
+            )
         return True, "Utilisateur mis à jour."

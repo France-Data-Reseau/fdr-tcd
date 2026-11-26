@@ -1,9 +1,31 @@
+# Surcharge de production (cible FNCCR, derrière nginx-proxy) :
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d app
+#
+# Durcissement : read_only, init et pids_limit sont posés ici. cap_drop ALL,
+# no-new-privileges et le tmpfs /tmp sont hérités de docker-compose.yml : ce
+# sont des listes, que la fusion des fichiers compose concatène — les répéter
+# ici créerait des doublons (dont un double point de montage /tmp).
 services:
   app:
     environment:
-      - VIRTUAL_HOST
+      # Cookies Secure ; SECRET_KEY (32 caractères minimum), OIDC_ISSUER,
+      # OIDC_CLIENT_ID et GRIST_* non vides, APP_PUBLIC_URL en https hors
+      # localhost : obligatoires, sinon l'application refuse de démarrer
+      - ENVIRONMENT=production
+      # OBLIGATOIRE : IP (ou sous-réseau) de nginx-proxy sur le réseau lb_web,
+      # dans le .env (ex. 172.18.0.0/16). Avec « * », uvicorn retiendrait
+      # l'adresse la plus à gauche de X-Forwarded-For, que le client choisit
+      # (nginx-proxy ajoute la vraie à droite) : la limitation de débit par IP
+      # serait contournable. Sans valeur, docker compose refuse de démarrer.
+      - "FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:?IP ou sous-reseau de nginx-proxy obligatoire (voir .env.example)}"
+      # OBLIGATOIRE : nom d'hôte public, dans le .env. Vide, nginx-proxy ne
+      # routerait rien et aucun certificat ne serait demandé : refus de démarrer.
+      - "VIRTUAL_HOST=${VIRTUAL_HOST:?nom d'hote public obligatoire (voir .env.example)}"
       - VIRTUAL_PORT=8000
       - LETSENCRYPT_HOST=${VIRTUAL_HOST}
+    init: true
+    read_only: true
+    pids_limit: 128
     mem_limit: 512m
     cpus: 1.0
     logging:

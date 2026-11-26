@@ -1,118 +1,146 @@
-# Déploiement — fdr2.revorun.eu (v1 intacte)
+# Déploiement — plateforme FNCCR (image GHCR, nginx-proxy)
 
-> **MÉTHODE EN VIGUEUR : image construite par GitHub Actions et publiée dans
-> GHCR.** Le workflow `.github/workflows/docker-release.yml` construit les
-> architectures `amd64` et `arm64`, publie `staging` depuis `main` et les tags
-> semver depuis les tags `vX.Y.Z`. Le VPS ne construit donc plus l'image et ne
-> contacte jamais PyPI.
+> **Document de conception historique (juin 2026), réécrit le 25/11/2026 pour la
+> plateforme FNCCR — il décrit l'état réel.** La procédure de juin (wheels construites
+> sur le poste, build hors ligne, `requirements.txt`) est abandonnée : le Dockerfile
+> installe les dépendances depuis `uv.lock` (`uv sync --frozen`) et la CI publie l'image.
+> Points restant à trancher avant la mise en production :
+> [`CHECKLIST_PASSATION_FNCCR.md`](CHECKLIST_PASSATION_FNCCR.md).
 
-Conforme à `KIT_REBUILD_V2/VPS_DEPLOY.md`. Règles absolues : ne jamais toucher au service
-`fdr`, ne jamais exposer de port public supplémentaire, jamais de `docker compose down -v`.
+Règles absolues : ne jamais toucher à l'application v1 ni à son service Docker `fdr`,
+ne jamais publier le port 8000 (seul nginx-proxy y accède), jamais de
+`docker compose down -v` (il effacerait le volume `fdr_data`), jamais `--workers`
+(mono-worker, `AGENTS.md`).
 
-## Séquence
+## 1. Chaîne de livraison
 
-1. **Avant tout** : Victor crée le DNS A `fdr2.revorun.eu` → `<IP_DU_VPS>`
-   (avant le premier `up`, pour que le certificat Let's Encrypt s'émette du premier coup).
-   **Et** : export daté du document Grist (voir `03` §4) avant l'ouverture au public.
+| Étape | Détail |
+|---|---|
+| Contrôles | `.github/workflows/ci.yml`, à chaque push et pull request : ruff, pyright, pytest avec seuil de couverture, `node --test`, audit `pip-audit` des dépendances de production |
+| Publication | job `publication`, **seulement après le succès des contrôles**, sur un push de `main` ou d'une étiquette `v*` : workflow réutilisable `docker-release.yml`, image multi-architecture `ghcr.io/france-data-reseau/fdr-tcd` |
+| Étiquettes | `staging` (push de `main`) ; `latest` et semver `X.Y.Z`, `X.Y`, `X` (étiquette `vX.Y.Z`) ; `sha-<sha>` dans les deux cas |
+| Version | `GIT_SHA` posé au build par le workflow, exposé par `GET /health` |
+| Choix de version | `FDR_APP_TAG` dans le `.env` (semver fixe en production, jamais `staging`) |
+| Retour arrière | `FDR_APP_TAG` sur la version précédente, puis `pull` et `up -d` |
 
-2. **Vérification + wheels en local** (sur le poste, réseau sain — pas besoin
-   de Docker) :
-   ```powershell
-   python -m uv run ruff check app tests scripts   # rien ne part sans ça (R2)
-   python -m uv run pyright
-   python -m uv run pytest -q
-   python -m uv export --frozen --no-dev --no-emit-project --no-hashes -o requirements.txt
-   python -m pip download -r requirements.txt -d wheels --only-binary=:all: `
-       --python-version 311 --platform manylinux_2_28_x86_64 `
-       --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 --platform any
-   ```
+## 2. Fichiers compose
 
-3. **Livraison du code + des wheels** (le VPS n'a pas accès au dépôt) :
-   ```powershell
-   git archive --format=tar -o $env:TEMP\fdr2_deploy.tar HEAD
-   scp.exe $env:TEMP\fdr2_deploy.tar vps:/tmp/
-   ssh.exe vps "mkdir -p ~/stack/app_fdr_v2 && tar -xf /tmp/fdr2_deploy.tar -C ~/stack/app_fdr_v2"
-   scp.exe -r wheels vps:stack/app_fdr_v2/
-   ```
-   (ssh/scp de `C:\Windows\System32\OpenSSH\`, pas celui de Git-bash.
-   `git archive HEAD` : seuls les fichiers COMMITÉS partent.)
+- `docker-compose.yml` : service `app` (image GHCR, `env_file: .env`), durcissement
+  commun (`read_only`, `tmpfs /tmp` de 64 Mo, `cap_drop: ALL`, `no-new-privileges`,
+  `init`), volume nommé **`fdr_data` monté sur `/app/data`** (registre des sessions
+  révoquées, conservé d'un redémarrage à l'autre).
+- `docker-compose.prod.yml` (surcharge de production) : `ENVIRONMENT=production`,
+  `VIRTUAL_HOST`, `VIRTUAL_PORT=8000`, `LETSENCRYPT_HOST` (repris de `VIRTUAL_HOST`),
+  réseau externe **`lb_web`** de nginx-proxy, `FORWARDED_ALLOW_IPS` **obligatoire**,
+  `pids_limit: 128`, `mem_limit: 512m`, `cpus: 1.0`, rotation des journaux (3 × 10 Mo).
+- `docker-compose.dev.yml` (développement uniquement) : build local, port 8001,
+  rechargement à chaud, Keycloak de développement (voir le `README.md`).
 
-4. **`.env` sur le VPS** (`~/stack/app_fdr_v2/.env`, chmod 600) :
-   - `GRIST_API_KEY` + `GRIST_DOC_ID` repris de `~/stack/app_form_fnccr/.env` (mêmes données ;
-     à terme : compte de service dédié, voir `03` §4) ;
-   - **NOUVELLE** `SECRET_KEY` générée pour la V2 ;
-   - `ENVIRONMENT=production` ;
-   - `APP_PUBLIC_URL=https://fdr2.revorun.eu` ;
-   - variables SMTP pour notifications admin si utilisées : `SMTP_HOST/PORT/USER/
-     PASSWORD/FROM` ;
-   - (plus tard) variables OIDC : `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`.
+### `FORWARDED_ALLOW_IPS` : l'IP de nginx-proxy
 
-5. **Intégration au stack — ajouts uniquement, aucune ligne existante modifiée.**
-   FAIT le 2026-06-12 (sauvegardes datées `*.bak-…-pre-fdr2` créées avant).
-   Stanza EFFECTIVE dans `~/stack/docker-compose.yml` (insérée avant la
-   section top-level `networks:`) :
-     ```yaml
-     fdr2:
-       build: ./app_fdr_v2          # build SUR le VPS, hors-ligne (wheels/)
-       container_name: fdr2
-       restart: unless-stopped
-       env_file: ./app_fdr_v2/.env
-       mem_limit: 512m              # D4 : ne jamais pouvoir affamer la v1
-       cpus: "1.0"
-       logging:
-         driver: json-file
-         options:
-           max-size: "10m"
-           max-file: "3"
-       networks:
-         - stack                    # le réseau nommé du stack (celui de Caddy)
-       # pas de "ports:" → accessible uniquement par Caddy via le réseau interne
-     ```
-   - `~/stack/Caddyfile` :
-     ```caddyfile
-     fdr2.revorun.eu {
-         import security_headers
-         reverse_proxy fdr2:8000
-         encode gzip
-     }
-     ```
-     Vérifier au préalable le contenu du snippet `security_headers` (répartition des
-     headers, voir `03` §2-S6 : HSTS à Caddy, CSP à l'app).
+uvicorn est lancé avec `--proxy-headers` et ne croit l'en-tête `X-Forwarded-For` que
+s'il vient d'un proxy listé dans `FORWARDED_ALLOW_IPS`. C'est ce qui donne aux limites
+de débit (SSO, inscription, demande de modification, API de la carte) l'adresse
+réelle du client. Renseigner l'IP de nginx-proxy sur le réseau `lb_web`, ou le
+sous-réseau de ce réseau :
 
-6. **Pull de l'image + démarrage** :
+```bash
+docker network inspect lb_web --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
+```
+
+- Valeur absente : `docker compose` refuse de démarrer (`${FORWARDED_ALLOW_IPS:?…}`) ;
+  de même sans `VIRTUAL_HOST` (`${VIRTUAL_HOST:?…}` : vide, nginx-proxy ne routerait
+  rien).
+- Jamais « * » en production : uvicorn retiendrait l'adresse la plus à gauche de
+  `X-Forwarded-For`, choisie par le client (nginx-proxy ajoute la vraie à droite), et
+  les limites de débit seraient contournables.
+
+## 3. Mise en production
+
+1. **Avant tout** : DNS du nom d'hôte posé (certificat Let's Encrypt du premier coup) ;
+   client OIDC déclaré dans le Keycloak de France Data Réseau avec la redirect URI
+   `https://<hôte>/auth/callback` ; document Grist cible conforme au schéma attendu
+   par cette version (modifications décrites dans un document dédié, préparé à part) ;
+   sauvegarde `.grist` du document (`MAINTENANCE.md` §D) ; check-list de passation
+   parcourue.
+2. **`.env`** à côté des fichiers compose (`chmod 600`), modèle `.env.example` :
+   - `GRIST_API_KEY` (compte de service dédié, `SETUP_GRIST.md`), `GRIST_DOC_ID`,
+     `GRIST_SERVER_URL` — vides, l'application refuse de démarrer en production ;
+   - **nouvelle** `SECRET_KEY` (32 caractères minimum) et `AUDIT_CLE_EMPREINTE`
+     (32 caractères minimum, distincte) ;
+   - `APP_PUBLIC_URL=https://<hôte>` — en http, vide ou sur localhost (valeur du
+     modèle), l'application refuse de démarrer en production ;
+   - `OIDC_ISSUER` (émetteur exact du realm, ex. `https://<keycloak>/realms/<realm>`),
+     `OIDC_CLIENT_ID`, et `OIDC_CLIENT_SECRET` pour un client confidentiel —
+     **obligatoires** : sans `OIDC_ISSUER` ni `OIDC_CLIENT_ID`, l'application refuse de
+     démarrer en production ;
+   - `VIRTUAL_HOST=<hôte>`, `FORWARDED_ALLOW_IPS` (§2), `FDR_APP_TAG` (version semver).
+
+   `ENVIRONMENT=production` est fixé par `docker-compose.prod.yml`. Ne pas renseigner
+   `GIT_SHA` (il masquerait la version inscrite dans l'image).
+3. **Tirer l'image et démarrer** :
    ```bash
-  ssh.exe vps "cd ~/stack/app_fdr_v2 && docker compose -f docker-compose.yml -f docker-compose.prod.yml pull app && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d app"
+   DC="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+   $DC pull app
+   $DC up -d app
    ```
-  Le tag est `staging` par défaut (`FDR_APP_TAG` permet de choisir une version
-  semver). Le `GIT_SHA` est intégré à l'image par le workflow et c'est lui que
-  `/health` expose.
-
-7. **Vérifications post-déploiement** :
+4. **Vérifications** :
    ```bash
-  ssh.exe vps "cd ~/stack/app_fdr_v2 && docker compose -f docker-compose.yml -f docker-compose.prod.yml ps app && docker compose -f docker-compose.yml -f docker-compose.prod.yml logs app --tail 20"
-   curl -s https://fdr2.revorun.eu/health   # 200 + SHA attendu → LA BONNE version répond (R1)
-   curl -I https://fdr.revorun.eu           # la v1 doit TOUJOURS répondre
+   $DC ps app                       # état « healthy »
+   $DC logs app --tail 50           # « Démarrage : ENVIRONMENT=production, SSO=configuré, version=<sha> »
+   $DC exec app python -m scripts.check_grist_schema   # « Schéma Grist conforme »
+   curl -s https://<hôte>/health    # 200 + SHA attendu
    ```
-  - test de bout en bout du SSO (redirection IdP puis retour callback).
+   Aucune ligne `CRITICAL` au démarrage (schéma Grist conforme), puis test de bout en bout
+   du SSO : `/login` n'affiche que le bouton « Se connecter avec France Data Réseau »,
+   redirection vers l'IdP, retour sur `/auth/callback`, ouverture de session pour un
+   compte présent dans `BDD_Utilisateurs` et retour sur `/login` avec message pour un
+   compte absent. Après une déconnexion, aucun WARNING « Registre des sessions révoquées
+   non écrit ». Le journal d'audit doit porter l'adresse réelle du client (`ip=`), pas
+   celle de nginx-proxy.
+5. **Relire le `.env`** après une modification : `$DC up -d --force-recreate app` (un
+   simple `docker restart` ne relit pas le `.env`).
 
-8. **Rollback** : `docker compose stop fdr2` — la v1 n'est jamais dans le chemin. Pour
-   revenir à une version antérieure : `git checkout <sha>` en local puis redéployer
-   (le build est reproductible : wheels + requirements.txt versionné). La bascule
-   finale fdr → fdr2 (si souhaitée un jour) sera un chantier séparé décidé par Victor.
+## 4. Image Docker
 
-## Image Docker
+- `python:3.11-slim`, uv épinglé (`UV_VERSION`), dépendances installées depuis `uv.lock`
+  (`uv sync --frozen --no-dev`) : le build a besoin d'un accès à PyPI.
+- Utilisateur **non-root** (uid 1000) ; le code appartient à root (non modifiable par
+  le processus) ; seul `/app/data` appartient à l'utilisateur et doit être un
+  **volume** : il porte le registre des sessions révoquées (`SESSIONS_REVOQUEES_FILE`).
+  Compatible avec un système de fichiers en lecture seule (`read_only`, `tmpfs /tmp`) :
+  sans volume, le registre reste en mémoire et la révocation à la déconnexion est
+  perdue à chaque redémarrage (WARNING « Registre des sessions révoquées non écrit »).
+- `EXPOSE 8000`, jamais publié : seul nginx-proxy y accède (réseau `lb_web`).
+- Version applicative : `ARG GIT_SHA` → variable d'environnement exposée par `/health`.
+- **`HEALTHCHECK` sans I/O externe** : `/health` ne touche ni Grist ni l'API de
+  géocodage (sinon une panne amont déclencherait des redémarrages en boucle d'une app
+  saine) ; la sonde utilise `python -c "urllib.request…"` car `slim` n'embarque pas curl.
+  Conséquence : `/health` ne prouve pas que Grist répond (voir §5).
+- `CMD` uvicorn : `--proxy-headers`, proxies de confiance lus dans `FORWARDED_ALLOW_IPS`
+  (« * » par défaut dans l'image, exigé explicitement en production), **sans
+  `--workers`** (mono-worker = invariant, voir `AGENTS.md`).
+- Audit des dépendances : job `audit-dependances` de la CI (`pip-audit` sur l'export de
+  `uv.lock`), vert au 25/11/2026 (0 vulnérabilité connue) et non bloquant pour la
+  publication (`04_TESTS.md`). Reconstruction périodique de l'image pour récupérer les
+  correctifs de `python:3.11-slim`, et scan de vulnérabilités de l'image : à mettre en
+  place (check-list de passation).
 
-- `python:3.11-slim`, utilisateur **non-root**, `EXPOSE 8000` (jamais publié publiquement).
-- Version applicative : variable d'env `GIT_SHA` (écrite dans le `.env` du VPS à chaque
-  déploiement), exposée par `/health` (traçabilité R1).
-- **`HEALTHCHECK` sans I/O externe** (D3) : `/health` ne touche ni Grist ni api-adresse
-  (sinon une panne amont déclencherait des redémarrages en boucle d'une app saine) ;
-  la sonde utilise `python -c "urllib.request..."` car `slim` n'embarque pas curl.
-- `CMD` uvicorn : `--proxy-headers --forwarded-allow-ips=*` (réseau interne docker — S3),
-  **sans `--workers`** (mono-worker = invariant : cache mémoire, jetons consommés, rate
-  limiting — D6 ; documenté dans AGENTS.md et README).
-- Dépendances : `pip install --no-index --find-links=wheels/ -r requirements.txt` —
-  100 % hors-ligne sur le VPS (les wheels cp311 manylinux sont compatibles avec la
-  glibc de bookworm).
-- Reconstruction périodique de l'image de base pour récupérer les correctifs de
-  `python:3.11-slim` + audit des dépendances (`pip-audit` sur requirements.txt) — R2.
+## 5. Exploitation courante
+
+| Besoin | Commande (`$DC` : voir §3) |
+|---|---|
+| État et santé | `$DC ps app` |
+| Erreurs récentes | `$DC logs --since 1h app 2>&1 \| grep -e CRITICAL -e ERROR -e WARNING` |
+| Journal d'audit | `$DC logs --since 24h app 2>&1 \| grep -F 'audit]'` |
+| Durée des appels de la carte | `$DC logs --since 1h app 2>&1 \| grep -F DUREE_API` |
+| Schéma Grist | `$DC exec app python -m scripts.check_grist_schema` |
+| Sauvegarde du document | [`MAINTENANCE.md`](../MAINTENANCE.md) §D |
+| Ajouter un utilisateur | [`MAINTENANCE.md`](../MAINTENANCE.md) §E |
+| Rotation des clés | [`SETUP_GRIST.md`](../SETUP_GRIST.md) §4 et §5 |
+
+**Supervision (à mettre en place)** : `/health` ne touche pas Grist et répond 200 même
+si la clé Grist est révoquée ou une colonne renommée. À prévoir : une sonde externe en
+`GET /health` avec alerte ; l'échéance du certificat TLS ; sur l'hôte, l'occupation du
+disque, les conteneurs `unhealthy` et les lignes `CRITICAL` des journaux ; les lignes
+`LOGIN_ECHEC` répétées du journal d'audit (motif `idp` ou `compte_absent`).

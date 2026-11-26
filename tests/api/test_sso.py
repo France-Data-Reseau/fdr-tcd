@@ -33,7 +33,10 @@ def sso(monkeypatch):
 
 def test_sso_desactive_par_defaut(client):
     page = client.get("/login")
-    assert "France Data Réseau" not in page.text
+    # Le bouton SSO est absent (« France Data Réseau » seul apparaît désormais
+    # dans l'en-tête et le pied de page : on cible le bouton lui-même)
+    assert "Se connecter avec France Data Réseau" not in page.text
+    assert 'href="/auth/sso"' not in page.text
     assert client.get("/auth/sso", follow_redirects=False).status_code == 404
     assert client.get("/auth/callback", follow_redirects=False).status_code == 404
 

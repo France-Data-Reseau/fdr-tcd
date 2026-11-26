@@ -2,7 +2,7 @@
 {% block title %}FNCCR — Cartographie{% endblock %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css?v={{ version_statique() }}" />
 {% endblock %}
 
 {% block container_class %}container-wide{% endblock %}
@@ -10,7 +10,7 @@
 {% block content %}
 
 <!-- ===================== LOADING GLOBAL ===================== -->
-<div id="loading-overlay" class="loading-overlay-full">
+<div id="loading-overlay" class="loading-overlay-full" role="status">
     <div class="loading-spinner-lg"></div>
     <p>Chargement des données...</p>
 </div>
@@ -25,9 +25,11 @@
         <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         Accueil
     </a>
-    <div class="tabs-bar tabs-bar-compact">
-        <button class="tab-btn active" data-tab="general">Général</button>
-        <button class="tab-btn" data-tab="ma-collectivite">Ma Collectivité</button>
+    <div class="tabs-bar tabs-bar-compact" role="tablist" aria-label="Vues de la cartographie">
+        <button type="button" class="tab-btn active" data-tab="general" role="tab" id="onglet-general"
+                aria-selected="true" aria-controls="tab-general">Général</button>
+        <button type="button" class="tab-btn" data-tab="ma-collectivite" role="tab" id="onglet-ma-collectivite"
+                aria-selected="false" aria-controls="tab-ma-collectivite">Ma Collectivité</button>
     </div>
     <div class="restit-topbar-spacer"></div>
     {% if user and user.droits in ("Administrateur", "Editeur") and user.collectivite_id %}
@@ -38,7 +40,7 @@
 </div>
 
 <!-- ===================== ONGLET GÉNÉRAL ===================== -->
-<div id="tab-general" class="tab-content active">
+<div id="tab-general" class="tab-content active" role="tabpanel" aria-labelledby="onglet-general">
 
     <!-- Chiffres clés -->
     <div class="restit-stats-row">
@@ -69,25 +71,26 @@
                 <h3 class="filter-title">Filtres</h3>
                 <div class="filter-stack">
                     <div class="filter-group">
-                        <label>Couverture</label>
+                        <label for="f-couverture">Couverture</label>
                         <select id="f-couverture"><option value="">Toutes</option></select>
                     </div>
                     <div class="filter-group">
-                        <label>Type de collectivité</label>
+                        <label for="f-statut">Type de collectivité</label>
                         <select id="f-statut"><option value="">Tous</option></select>
                     </div>
                     <div class="filter-group">
-                        <label>Thème</label>
+                        <label for="f-domaine">Thème de cas d'usage</label>
                         <select id="f-domaine"><option value="">Tous</option></select>
                     </div>
                     <div class="filter-group">
-                        <label>Connectivité</label>
+                        <label for="f-connectivite">Connectivité</label>
                         <select id="f-connectivite"><option value="">Toutes</option></select>
                     </div>
                     <div class="filter-group">
-                        <label>Avancement</label>
-                        <div class="av-slider-label" id="av-slider-label">Tous</div>
-                        <input type="range" class="av-slider" id="av-slider" min="0" max="1" step="1" value="0">
+                        <label for="av-slider">Avancement</label>
+                        <div class="av-slider-label" id="av-slider-label" aria-hidden="true">Tous</div>
+                        <input type="range" class="av-slider" id="av-slider" min="0" max="1" step="1" value="0"
+                               aria-valuetext="Tous">
                     </div>
                 </div>
                 <div style="margin-top:0.75rem;">
@@ -113,7 +116,7 @@
             </div>
         </div>
         <div class="card distrib-card">
-            <h3><span class="distrib-emoji">📊</span> Par thème</h3>
+            <h3><span class="distrib-emoji">📊</span> Par thème de cas d'usage</h3>
             <div class="pie-wrapper">
                 <div class="pie-chart" id="pie-domaine"></div>
                 <div class="pie-legend" id="legend-domaine"></div>
@@ -161,7 +164,7 @@
 </div>
 
 <!-- ===================== ONGLET MA COLLECTIVITÉ ===================== -->
-<div id="tab-ma-collectivite" class="tab-content">
+<div id="tab-ma-collectivite" class="tab-content" role="tabpanel" aria-labelledby="onglet-ma-collectivite">
     {% if user and user.droits == "Administrateur" %}
     <div class="card" style="max-width:500px;">
         <div class="form-group" style="margin-bottom:0">
@@ -182,8 +185,9 @@
 
 <!-- ===================== MODALE PROJET ===================== -->
 <div id="projet-modal" class="modal-overlay" style="display:none;">
-    <div class="modal-card">
-        <button class="modal-close" id="modal-close">&times;</button>
+    {# Le titre (id modal-titre) est posé par restitution.js à chaque affichage #}
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-titre" tabindex="-1">
+        <button type="button" class="modal-close" id="modal-close" aria-label="Fermer">&times;</button>
         <div id="modal-body"></div>
     </div>
 </div>
@@ -192,6 +196,9 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/vendor/leaflet/leaflet.js"></script>
-<script src="/static/js/restitution.js" defer></script>
+<script src="/static/vendor/leaflet/leaflet.js?v={{ version_statique() }}"></script>
+{# Modules de fonctions pures, exécutés AVANT restitution.js (defer : ordre du document) #}
+<script src="/static/js/securite_html.js?v={{ version_statique() }}" defer></script>
+<script src="/static/js/filtres_restitution.js?v={{ version_statique() }}" defer></script>
+<script src="/static/js/restitution.js?v={{ version_statique() }}" defer></script>
 {% endblock %}

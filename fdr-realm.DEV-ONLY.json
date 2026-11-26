@@ -92,6 +92,20 @@
             "access.token.claim": "true",
             "userinfo.token.claim": "true"
           }
+        },
+        {
+          "name": "email verified",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "emailVerified",
+            "claim.name": "email_verified",
+            "jsonType.label": "boolean",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
         }
       ]
     },
@@ -137,13 +151,10 @@
       "email": "test@collectivite.fr",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "test123", "temporary": false }],
+      "credentials": [{ "type": "password", "value": "test123", "temporary": true }],
       "requiredActions": [],
       "groups": ["/tcd"],
-      "realmRoles": ["tcd"],
-      "clientRoles": {
-        "realm-management": ["realm-admin"]
-      }
+      "realmRoles": ["tcd"]
     }
   ]
 }

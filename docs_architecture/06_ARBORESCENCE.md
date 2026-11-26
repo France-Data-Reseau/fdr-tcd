@@ -1,90 +1,168 @@
 # 06. Arborescence et rôle des fichiers
 
-Ce document récapitule l'organisation du code source de l'application FNCCR Cartographie TCD V2. L'architecture respecte une stricte séparation des responsabilités entre la présentation (API/Templates), la logique métier (Services) et l'accès aux données (Repositories).
+> Régénéré le 25/11/2026 à partir des fichiers versionnés (version FNCCR : SSO seul
+> mode de connexion). L'application respecte une stricte séparation des
+> responsabilités : présentation (routes, templates), logique métier (services), accès
+> aux données (repositories, seule couche qui connaît Grist).
 
-## 📁 À la racine du projet
+## À la racine du projet
 
-- **`AGENTS.md`** : Règles fondamentales et invariants du projet, spécifiquement rédigées pour cadrer le comportement des assistants IA (Claude, Cursor, etc.).
-- **`MAINTENANCE.md`** : Documentation opérationnelle pour maintenir l'application.
-- **`Dockerfile`** & **`.dockerignore`** : Configuration pour conteneuriser l'application (pour le déploiement sur le VPS).
-- **`pyproject.toml`** & **`uv.lock`** : Gestion des dépendances Python via l'outil `uv`.
-- **`.env.example`** : Modèle des variables d'environnement requises (URL Grist, clés secrètes, configuration SMTP, etc.).
-- **`main.py`** *(dans `app/`)* : Point d'entrée de l'application FastAPI. Il est volontairement fin (enregistrement des middlewares, des routes et gestion globale des erreurs).
+| Fichier | Rôle |
+|---|---|
+| `README.md` | Présentation, installation, vérification, **index de la documentation** |
+| `AGENTS.md` | Règles absolues et invariants du projet, à lire par toute personne qui modifie le code |
+| `CHANGELOG.md` | Nouveautés et modifications de la version, par rapport au dépôt de référence |
+| `MAINTENANCE.md` | Mono-worker, dettes assumées, schéma Grist, sauvegardes, intégration d'un utilisateur, usages par projet |
+| `SETUP_GRIST.md` | Compte de service Grist, partage du document, rotation de la clé Grist et de `SECRET_KEY` |
+| `COLONNES_A_SUPPRIMER_GRIST.md` | Inventaire des colonnes Grist devenues inutiles (aucune suppression : PROD en ajout seulement) |
+| `.env.example` | Toutes les variables de l'application et du compose, valeurs par défaut et effet, aucune valeur réelle |
+| `pyproject.toml`, `uv.lock`, `.python-version` | Dépendances (uv), réglages de pytest, de la couverture (seuil `fail_under`) et de ruff, version de Python (3.11) |
+| `pyrightconfig.json`, `.pre-commit-config.yaml` | Typage statique, contrôles avant commit (ruff, pyright) |
+| `Dockerfile`, `.dockerignore` | Image non-root, code en lecture seule, healthcheck sans I/O externe, `ARG GIT_SHA` |
+| `docker-compose.yml` | Service `app` (image GHCR, `FDR_APP_TAG`), durcissement (`read_only`, `cap_drop`, `no-new-privileges`, `tmpfs /tmp`) |
+| `docker-compose.prod.yml` | Surcharge de production (plateforme FNCCR) : `ENVIRONMENT=production`, nginx-proxy (`VIRTUAL_HOST`, `LETSENCRYPT_HOST`, réseau `lb_web`), `FORWARDED_ALLOW_IPS` obligatoire, `pids_limit`, limites de ressources |
+| `docker-compose.dev.yml` | Développement local : build, port 8001, rechargement à chaud, Keycloak local |
+| `fdr-realm.DEV-ONLY.json` | Realm Keycloak de **développement uniquement** (client public `tcd`, compte de test aux identifiants publics et temporaires) |
+| `Makefile` | Raccourcis compose (`make up`, `make logs`, `make sso-check`, `ENV=prod`) |
+| `.github/workflows/ci.yml` | CI à chaque push et pull request : ruff, pyright, pytest avec seuil de couverture, `node --test` ; audit des dépendances (`pip-audit`) ; publication de l'image après succès des contrôles (`04_TESTS.md`) |
+| `.github/workflows/docker-release.yml` | Workflow réutilisable appelé par `ci.yml` (`main` ou étiquette `v*`) : image multi-architecture dans GHCR (`staging`, `latest`, semver, `sha`) |
+| `.gitattributes`, `.gitignore` | Fins de ligne LF ; `.env`, `data/`, exports, rapports de couverture et matériel de travail jamais versionnés |
 
-## 📁 `docs_architecture/`
-Contient l'intégralité de la documentation technique et des décisions d'architecture :
-- **`00_SYNTHESE.md`** : Vue d'ensemble du projet.
-- **`01_ARCHITECTURE.md`** : Explication des couches (API > Service > Repository).
-- **`02_AUTHENTIFICATION.md`** : Authentification SSO OIDC et sessions.
-- **`03_SECURITE.md`** : Protections contre les vulnérabilités (IDOR, CSRF, Rate Limiting).
-- **`04_TESTS.md`** : Stratégie de tests.
-- **`05_DEPLOIEMENT.md`** : Déploiement sur le serveur.
-- **`06_ARBORESCENCE.md`** : Ce fichier.
-- **`07_STRATEGIE_AUTH.md`** : Stratégie multi-mode et migration entre modes d'authentification.
-- **`08_OPERATIONS_VPS.md`** : Runbook pour piloter le VPS depuis un Mac (accès SSH, opérations, déploiement).
-- **`09_RENOMMAGE_COLONNES_GRIST.md`** : Extract des colonnes Grist + proposition de renommage propre (tâche différée).
+## `docs_architecture/`
 
-## 📁 `app/` - Cœur de l'application
+| Fichier | Contenu |
+|---|---|
+| `00_SYNTHESE.md` | Synthèse de la proposition d'architecture (historique, juin 2026) |
+| `01_ARCHITECTURE.md` | Couches, choix techniques, **table des routes réelles** |
+| `02_AUTHENTIFICATION.md` | SSO OIDC (seul mode de connexion), validation de l'id_token, invariants de sécurité des sessions |
+| `03_SECURITE.md` | Plan anti-exfiltration, droits, checklist de sécurité |
+| `04_TESTS.md` | Outillage et **inventaire réel des tests** |
+| `05_DEPLOIEMENT.md` | Déploiement de la plateforme FNCCR (image GHCR, nginx-proxy), image Docker, exploitation courante |
+| `06_ARBORESCENCE.md` | Ce fichier |
+| `07_STRATEGIE_AUTH.md` | Pipeline d'authentification invariant et règles d'évolution |
+| `09_RENOMMAGE_COLONNES_GRIST.md` | Renommage des colonnes Grist (historique, appliqué) |
+| `CHECKLIST_PASSATION_FNCCR.md` | Tout ce qui reste à faire avant de livrer à la FNCCR |
+| `ECARTS_UX_V1_V2.md` | Registre des écarts d'interface validés par Victor, et propositions en attente |
 
-L'application est découpée en 4 sous-dossiers principaux et 2 fichiers centraux.
+## `app/` — cœur de l'application
 
 ### Fichiers centraux
-- **`main.py`** : Déclaration de l'application FastAPI, montage des fichiers statiques, et branchement des exceptions.
-- **`dependencies.py`** : Moteur d'injection de dépendances (`get_projet_service()`, etc.) sous forme de singletons en mémoire, et fonctions de contrôle d'accès (`require_auth`, `require_editor`, protections anti-IDOR).
 
-### 1. `app/api/` (Couche de Présentation / Routeurs)
-Contient les endpoints FastAPI. Leur rôle est d'intercepter les requêtes HTTP, de lire les formulaires/paramètres, d'appeler les *Services*, et de renvoyer une page HTML (Jinja) ou une redirection. **Aucune logique métier ne s'y trouve.**
-- **`auth.py`** : Routes d'authentification (login, démarrage SSO, callback, déconnexion).
-- **`projets.py`** : Création et modification des fiches projets.
-- **`collectivites.py`** : Affichage et édition du profil des collectivités.
-- **`sous_objets.py`** : Gestion des entités liées aux projets (cas d'usage, partenaires, etc.).
-- **`restitution.py`** : API JSON pour l'affichage de la carte publique.
-- **`admin.py`** : Interface d'administration pour gérer les utilisateurs.
-- **`menu.py`** : Routes de navigation simples (accueil, etc.).
-- **`completion.py`** : Routes utilitaires (auto-complétion).
+- **`main.py`** : application FastAPI (sans `/docs` ni OpenAPI), journalisation,
+  middlewares, routers, gestionnaires d'erreurs sobres (403, 404, 413, 422, 429, 500,
+  503 Grist), vérification du schéma Grist en tâche de fond (démarrage puis toutes les
+  6 h).
+- **`dependencies.py`** : fabriques singletons des repositories et services (construites
+  une seule fois), contrôle d'accès (`require_auth`, `require_editor`, `require_admin`,
+  `require_collectivite_ownership`, `require_projet_ownership`), validité de session
+  (durée absolue, révocation à la déconnexion).
 
-### 2. `app/services/` (Couche de Logique Métier)
-Contient le "cerveau" de l'application. Les services manipulent des données propres envoyées par les routeurs, appliquent les règles métier, et orchestrent les écritures/lectures via les *Repositories*.
-- **`types.py`** : Modèles de données Pydantic (Formulaires validés) partagés entre l'API et les services.
-- **`projet_service.py`** : Logique de création de projet (liaison avec la collectivité, fallback en cas d'erreur).
-- **`auth_service.py`** & **`oidc_service.py`** : Validation des comptes et orchestration du flux SSO OIDC (PKCE).
-- **`collectivite_service.py`** : Synthèse des données d'une collectivité.
-- **`restitution_service.py`** : Agrége et formate les données complexes pour les renvoyer à la carte V1.
-- **`geo_service.py`** & **`geocode_client.py`** : Gestion des appels d'API externes pour géocoder les adresses.
-- **`notification_service.py`** : Gestion de l'envoi des emails via SMTP.
-- **`admin_service.py`** : Gestion des droits utilisateurs.
+### `app/api/` — routes (aucune logique métier)
 
-### 3. `app/repositories/` (Couche d'Accès aux Données / Grist)
-Couche d'abstraction hermétique pour dialoguer avec la base de données Grist via `pygrister`.
-- **`base.py`** : Le cœur de l'accès aux données. Fournit le CRUD générique (`list_all`, `create`, `update`), gère les `RefList` propres à Grist, traduit les erreurs réseau en exceptions propres, et gère l'invalidation du cache.
-- **`cache.py`** : Cache TTL en mémoire (stockage des tables Grist pendant 5 minutes) pour accélérer les lectures et limiter les appels API Grist.
-- **`grist_session.py`** : Initialisation du client Grist.
-- **`types.py`** : Définition de tous les `TypedDict` représentant le schéma exact des tables Grist (ex: `ProjetRecord`, `UtilisateurRecord`).
-- **`*_repository.py`** (ex: `projet_repository.py`, `contact_repository.py`) : Implémentations spécifiques pour chaque table, héritant de `BaseGristRepository`.
+| Module | Routes |
+|---|---|
+| `menu.py` | `/` (tuiles selon le rôle, pastille « En attente »), `/health` (GET, HEAD) |
+| `auth.py` | `/login` (GET, bouton SSO seul), `/auth/sso` et `/auth/callback` (limités par IP), `/inscription` (404 si fermée), `/acces-refuse`, `/demande-modification`, `/logout` (POST) |
+| `admin.py` | `/admin`, `/admin/utilisateur/{user_id}` |
+| `completion.py` | `/contribution` (Éditeur redirigé sur sa collectivité) |
+| `collectivites.py` | `/collectivite/nouveau`, `/collectivite/{record_id}` |
+| `projets.py` | `/projet/nouveau`, `/projet/{record_id}` |
+| `sous_objets.py` | `/projet/{id}/cas-usage/nouveau`, `/projet/{id}/usage/{cas_id}` (et `/retirer`), `/projet/{id}/partenaire/nouveau`, `/projet/{id}/programme/nouveau`, `/projet/{id}/document/nouveau` |
+| `restitution.py` | `/cartographie`, `/api/cartographie/donnees` |
 
-### 4. `app/core/` (Utilitaires de Base)
-- **`config.py`** : Chargement et validation des variables d'environnement (`.env`) via Pydantic Settings.
-- **`security.py`** : Middlewares de sécurité (Headers HTTP stricts), limitation de débit IP (SlowAPI), et gestion des tokens CSRF.
-- **`templating.py`** : Configuration du moteur de rendu Jinja2.
-- **`flash.py`** : Gestion des "Flash messages" (messages de succès/erreur qui s'affichent une seule fois après une redirection).
+### `app/services/` — logique métier
 
-## 📁 Autres dossiers
+| Module | Rôle |
+|---|---|
+| `types.py` | Modèles Pydantic des formulaires, droits attribuables (réexport des constantes) |
+| `auth_service.py` | Inscription « En attente » (si ouverte), demande de modification (Lecteur → Extention) |
+| `oidc_service.py` | Flux OIDC Authorization Code + PKCE, nonce obligatoire, email vérifié ; validation de l'id_token (PyJWT : JWKS par `kid`, algorithmes asymétriques, rotation des clés) |
+| `admin_service.py` | Tri des utilisateurs, changement de droits, garde-fous, audit `DROITS_MODIFIES` |
+| `collectivite_service.py` | Fiche collectivité : choix, projets liés, géocodage à l'écriture |
+| `projet_service.py` | Fiche projet, sous-objets, usages par projet (liaison, valeurs initiales, retrait), références existantes |
+| `restitution_service.py` | Payload de la carte : 9 tables lues en parallèle, valeurs compilées, aucun contact |
+| `geo_service.py` | Résolution géographique héritée de la v1, référentiels lus dans Grist |
+| `geocode_client.py` | Client api-adresse.data.gouv.fr borné (3 s, 5 appels simultanés, cache) |
 
-### `templates/`
-Contient toutes les vues HTML de l'application, utilisant la syntaxe Jinja2. Elles sont conçues pour être visuellement identiques à l'application V1 (héritage de base, macros pour les champs de formulaires, etc.).
+### `app/repositories/` — accès aux données Grist
 
-### `static/`
-Actifs statiques servis directement aux clients : feuilles de style CSS, scripts JavaScript côté client (Alpine.js, requêtes asynchrones), images et logos.
+| Module | Rôle |
+|---|---|
+| `base.py` | CRUD générique, helpers `ref_ids` / `to_reflist` / `extract_values` / `first_value`, `GristError`, batching PATCH, verrous d'écriture par table, invalidation du cache, mode dégradé |
+| `cache.py` | Cache TTL des tables, lecture unique par table, générations, copie de secours |
+| `grist_session.py` | Client pygrister partagé : délais, relances bornées, pool borné, client thread-safe ; seul endroit où vivent la clé API et l'URL Grist |
+| `types.py` | Noms des 13 tables, TypedDicts des records, droits, ordre des avancements |
+| `utilisateur_repository.py` | Recherche par email, normalisation des droits à la lecture |
+| `collectivite_repository.py`, `projet_repository.py` | Collectivités, projets |
+| `usage_projet_repository.py` | `BDD_UsagesProjets` : lecture tolérante, lectures fraîches filtrées |
+| `cas_usage_repository.py` | Cas d'usage par thème, liaison et déliaison multi-projets |
+| `partenaire_repository.py`, `programme_repository.py`, `document_repository.py` | Sous-objets des projets |
+| `reference_repository.py` | Référentiels (connectivités, départements, régions, contrats, solutions) et choix `widgetOptions` |
+| `solution_repository.py` | Création de solutions depuis le formulaire d'usage |
 
-### `scripts/`
-Scripts utilitaires administratifs (non exécutés par le serveur web) :
-- **`check_grist_schema.py`** : Script très important qui compare le schéma de la base Grist distante avec le schéma attendu par le code, pour détecter les dérives (champs renommés ou supprimés).
-- **`export_grist.py`** / **`import_*.py`** : Outils pour extraire ou injecter des données (souvent utilisé pour les migrations manuelles ou les environnements de test).
+### `app/core/` — socle
 
-### `tests/`
-Suite complète de tests automatisés (Pytest).
-- **`conftest.py`** : Configuration et *fixtures* Pytest (simulation d'une base Grist, clients de test).
-- **`test_*.py`** : Les tests unitaires et d'intégration validant le comportement des différentes couches, en insistant sur la sécurité (anti-IDOR, CSRF) et la conformité au comportement attendu.
+| Module | Rôle |
+|---|---|
+| `config.py` | Réglages (`.env`) ; refus de démarrer en production sans `SECRET_KEY` de 32 caractères, SSO configuré (`OIDC_ISSUER`, `OIDC_CLIENT_ID`), variables Grist non vides et `APP_PUBLIC_URL` en https hors localhost |
+| `security.py` | En-têtes (CSP…), politique de cache, CSRF, session (identité seule), limitation de débit, comparaison de jetons |
+| `middlewares.py` | Limite de taille des corps (413), journal d'audit des écritures, durée des appels `/api/*` |
+| `audit.py` | Journal d'audit (logger `audit`), empreinte des emails, jamais d'email en clair |
+| `revocation.py` | Registre des sessions révoquées à la déconnexion et à la reconnexion (mémoire, recopié sous `/app/data` ; fichier illisible : mis de côté, échec fermé, perte notée pour les redémarrages suivants) |
+| `journaux.py` | Filtres de journalisation : masquage du DOC_ID et de l'URL Grist, `/health` retiré du journal d'accès, query string masquée dans ce journal ; requêtes sortantes de httpx (IdP, géocodage) hors du journal (niveau WARNING) |
+| `statiques.py` | Version `?v=` des fichiers statiques et `Cache-Control` |
+| `templating.py` | Environnement Jinja2 (autoescape) et contexte commun |
+| `flash.py` | Messages flash en session |
+| `emojis.py` | Emoji d'un cas d'usage (colonne Grist, table de référence, thème) |
 
-### `KIT_REBUILD_V2/`
-Dossier contenant le matériel de référence pour la refonte V2. À ne pas utiliser en production, c'est un point d'appui historique. Contient le `.grist` original et le `SCHEMA_GRIST.md` de référence.
+## `templates/`
+
+Vues Jinja2 reprises de la v1 (`base`, `login`, `inscription`, `acces_refuse`, `menu`,
+`admin`, `accueil`, `collectivite`, `projet_form`, `cas_usage`, `partenaire`,
+`programme`, `document`, `restitution`, `erreur`) et formulaire d'usage ajouté en V2
+(`usage.html`). Écarts d'interface : `ECARTS_UX_V1_V2.md`.
+
+## `static/`
+
+- `style.css` : feuille de style v1 (avec les écarts validés) ;
+- `js/` : scripts externalisés (CSP) — `app.js` (commun, saisie protégée),
+  `restitution.js` (carte), `securite_html.js` (fonctions pures `esc`, `escAttr`,
+  `urlSure`) et `filtres_restitution.js` (filtres de la carte, fonctions pures), chargés
+  avant `restitution.js` ; `accueil.js` (recherche), `cas_usage.js` (filtre par thème),
+  `usage.js` (curseur d'avancement) ;
+- `vendor/leaflet/` : Leaflet 1.9.4 auto-hébergé ;
+- `fonts/inter/` : police Inter auto-hébergée (licence OFL) ;
+- `logo.jpg`, `logo_fdr.jpg` : logos FNCCR et France Data Réseau.
+
+## `scripts/`
+
+Outils d'administration (hors serveur web), lancés dans le conteneur par
+`python -m scripts.<nom>` :
+
+| Script | Rôle |
+|---|---|
+| `check_grist_schema.py` | Contrôle (lecture seule) des tables et colonnes de `SCHEMA_ATTENDU` ; code retour 1 si divergence |
+| `export_grist.py` | Sauvegarde datée : `.grist` complet + un `.xlsx` par table (`MAINTENANCE.md` §D) |
+| `migration_usages_projets.py` | Migration additive `BDD_UsagesProjets` et colonnes compilées ; à blanc par défaut, `--appliquer` exige `--sauvegarde` |
+| `emojis_cas_usages.py` | Colonne additive `emoji` de `BDD_CasUsages` (cellules vides seulement) |
+| `extract_colonnes.py` | Extraction (lecture seule) des colonnes, types et formules |
+| `check_sso_keycloak.py` | Contrôle du flux de redirection SSO contre le Keycloak local |
+| `deploiement.ps1`, `deploiement.sh` | Scripts d'une instance de travail, repris tels quels du dépôt de référence ; la plateforme FNCCR se déploie par l'image GHCR (`05_DEPLOIEMENT.md`) |
+
+## `tests/`
+
+- `conftest.py` : double de Grist (`FakeGristApi`), jeux de données synthétiques,
+  hermétisme vis-à-vis du `.env`, réinitialisation des singletons, géocodage hors ligne ;
+- `idp_simule.py` : fournisseur d'identité OpenID Connect simulé (découverte, JWKS,
+  autorisation, échange du code avec PKCE, id_token RS256, rotation des clés, réponses
+  falsifiées ou hors contrat), servi en mémoire au service OIDC réel ;
+- `unit/` et `api/` (pytest), `js/` (`node:test`, fonctions pures du front) : inventaire
+  détaillé dans [`04_TESTS.md`](04_TESTS.md).
+
+## Hors dépôt
+
+Le matériel de travail d'origine (`KIT_REBUILD_V2/` : `.grist` d'origine,
+`SCHEMA_GRIST.md`, captures de l'interface v1 ; dossier `revues/`) est exclu par
+`.gitignore` : il peut contenir des données réelles. Les documents cités par les textes
+historiques et absents du dépôt (`PASSATION.md`, `REPRISE.md`,
+`COORDINATION_V1_RENOMMAGE.md`) sont signalés « hors dépôt » dans le `README.md`.

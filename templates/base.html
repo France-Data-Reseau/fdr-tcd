@@ -4,10 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}FNCCR — Saisie{% endblock %}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=13">
+    <link rel="stylesheet" href="/static/style.css?v={{ version_statique() }}">
     {% block head_extra %}{% endblock %}
 </head>
 <body>
@@ -15,8 +12,9 @@
         <div class="header-inner">
             <a href="/" class="header-brand">
                 <img src="/static/logo.jpg" alt="FNCCR" class="header-logo">
+                <img src="/static/logo_fdr.jpg" alt="France Data Réseau" class="header-logo">
             </a>
-            <h1 class="header-title">Cartographie des Usages TCD<br>des Collectivités</h1>
+            <h1 class="header-title">Cartographie Collaborative des projets<br>Territoires Connectés et Durables (TCD)</h1>
             {% if user %}
             <div class="header-user-info">
                 <span class="header-user-label">Connecté en tant que</span>
@@ -36,7 +34,7 @@
 
     <main class="container {% block container_class %}{% endblock %}">
         {% for msg in messages %}
-        <div class="flash flash-{{ msg.category }}">
+        <div class="flash flash-{{ msg.category }}" role="status">
             {{ msg.message }}
         </div>
         {% endfor %}
@@ -45,10 +43,10 @@
     </main>
 
     <footer class="footer">
-        FNCCR — Observatoire des Territoires Connectés
+        FNCCR · France Data Réseau — Observatoire des Territoires Connectés
     </footer>
 
     {% block scripts %}{% endblock %}
-<script src="/static/js/app.js" defer></script>
+<script src="/static/js/app.js?v={{ version_statique() }}" defer></script>
 </body>
 </html>

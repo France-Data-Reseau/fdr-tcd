@@ -16,7 +16,12 @@
         {% endif %}
 
         <div class="btn-group" style="justify-content: center; margin-top: 1.5rem;">
-            <a href="/logout" class="btn btn-secondary">Se déconnecter</a>
+            {# Déconnexion en POST + CSRF ; display:contents et line-height:inherit
+               rendent le bouton identique à l'ancien lien #}
+            <form action="/logout" method="post" style="display:contents;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-secondary" style="line-height:inherit;">Se déconnecter</button>
+            </form>
         </div>
     </div>
 </div>

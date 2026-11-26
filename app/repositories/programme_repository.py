@@ -5,7 +5,7 @@ Liaison projet : RefList ``projets`` côté programme (recherche inverse).
 
 from typing import Protocol
 
-from app.repositories.base import BaseGristRepository, ref_ids
+from app.repositories.base import BaseGristRepository, EnregistrementIntrouvable, ref_ids
 from app.repositories.types import TABLE_PROGRAMMES, ProgrammeRecord
 
 
@@ -28,7 +28,10 @@ class GristProgrammeRepository(BaseGristRepository[ProgrammeRecord]):
         return [r for r in self.list_all() if projet_id in ref_ids(r.get("projets"))]
 
     def link_to_projet(self, programme_id: int, projet_id: int) -> bool:
-        if self.get(programme_id) is None:
+        """Lie le projet (idempotent). False si le programme est inconnu —
+        décidé sur une relecture fraîche, jamais sur le cache."""
+        try:
+            self.add_to_reflist(programme_id, "projets", projet_id)
+        except EnregistrementIntrouvable:
             return False
-        self.add_to_reflist(programme_id, "projets", projet_id)
         return True

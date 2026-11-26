@@ -1,7 +1,7 @@
 [project]
 name = "app-fdr-v2"
 version = "0.1.0"
-description = "FNCCR — Cartographie des Usages TCD des Collectivités (V2)"
+description = "FNCCR · France Data Réseau — Cartographie Collaborative des projets Territoires Connectés et Durables (TCD)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,8 +15,9 @@ dependencies = [
     "itsdangerous>=2.2",
     "slowapi>=0.1.9",
     "httpx>=0.28",
-    "argon2-cffi>=23.1",
-    "fastapi-oidc>=0.1.0",
+    # Validation de l'id_token OIDC (app/services/oidc_service.py). 2.10.1 au
+    # minimum : la 2.10.0 comparait l'émetteur (iss) par inclusion de chaîne.
+    "PyJWT[crypto]>=2.10.1",
 ]
 
 [dependency-groups]
@@ -26,12 +27,29 @@ dev = [
     "ruff>=0.8",
     "pyright>=1.1.390",
     "pre-commit>=4",
+    "pytest-cov>=6",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+
+# Couverture (CI : uv run pytest --cov). Lignes ET branches de app/.
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+# Mesure du 25/11/2026 : 95,38 % (94,29 % sur une exécution lancée en même
+# temps que d'autres analyses : la mesure varie d'une exécution à l'autre ;
+# avant les tests transverses : 93,88 %).
+# Seuil fixe, au moins 2,5 points sous ces mesures ; à relever quand la
+# couverture progresse (docs_architecture/04_TESTS.md).
+fail_under = 91.7
+precision = 2
+show_missing = true
+skip_covered = true
 
 [tool.ruff]
 line-length = 100

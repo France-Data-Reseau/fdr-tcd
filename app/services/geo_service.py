@@ -283,13 +283,17 @@ class GeoResolver:
     # --- Résolution complète ---
 
     async def resolve(
-        self, fields: dict, geocode_fn: GeocodeFn
+        self, fields: dict, geocode_fn: GeocodeFn, *, avec_repli: bool = True
     ) -> tuple[float, float] | None:
         """Résout les coordonnées d'une collectivité.
 
         ``geocode_fn(query, expected_dep=None, municipality=False)`` renvoie
         (lat, lng) — validé contre ``expected_dep`` si fourni — ou None.
         ``fields`` : nom, adresse, num_dep, dep (NOM du département), reg.
+
+        ``avec_repli=False`` : seul un point réellement géocodé (adresse ou
+        ville) est renvoyé, jamais une préfecture ni un chef-lieu de région —
+        pour ne stocker sur la fiche que des coordonnées précises.
         """
         nom = str(fields.get("nom") or "").strip()
         adresse = str(fields.get("adresse") or "").strip()
@@ -310,7 +314,7 @@ class GeoResolver:
         if exp is None and self._is_region_entity(norm):
             rc = self.region_coords(nom, reg)
             if rc:
-                return rc
+                return rc if avec_repli else None
 
         # 3. Ville nettoyée, géocodée comme commune et validée
         city = self.city_query(nom)
@@ -318,6 +322,9 @@ class GeoResolver:
             coords = await geocode_fn(city, expected_dep=exp, municipality=True)
             if coords:
                 return coords
+
+        if not avec_repli:
+            return None
 
         # 4. Repli : préfecture du département attendu
         if exp and exp in self._dep_pref_coords:

@@ -1,7 +1,17 @@
 // Page de restitution (externalisé de restitution.html v1 — comportement
 // identique). Seule adaptation : USER est lu depuis les data-attributes de
 // #main-content (plus d'interpolation Jinja dans le JS — CSP stricte).
+// Fonctions pures dans des modules chargés AVANT celui-ci (testés sous Node,
+// tests/js/) : échappement et URL sûres (securite_html.js), filtres
+// (filtres_restitution.js).
 (function() {
+    /* ---------- Échappement (securite_html.js) ----------
+       esc() : texte ; escAttr() : attribut entre guillemets ; urlSure() :
+       URL http(s) uniquement (lien ou image venant de Grist). */
+    var esc = SecuriteHtml.esc;
+    var escAttr = SecuriteHtml.escAttr;
+    var urlSure = SecuriteHtml.urlSure;
+
     /* ---------- Palette ---------- */
     var PIE_COLORS = ['#43bfb5','#bed630','#339e95','#e8a838','#5b8def','#e06070','#9dd8d3','#a8bf2a','#7a6fbe','#f0b86e','#64747d','#c5ccd1'];
     var AVANCEMENT_COLORS = {
@@ -11,33 +21,15 @@
         'Abandonné':'#c5ccd1','Suspendu':'#c5ccd1'
     };
 
-    /* ---------- Emojis cas d'usage ---------- */
-    var CAS_EMOJI = {
-        'eclairage':'💡','lumiere':'💡','eau':'💧','hydro':'💧',
-        'mobil':'🚗','transport':'🚌','vehicul':'🚗',
-        'energie':'⚡','electri':'⚡',
-        'dechet':'♻️','tri':'♻️','ordure':'♻️',
-        'batiment':'🏢','immobil':'🏢',
-        'securit':'🔒','surete':'🔒','videop':'📹',
-        'numerique':'💻','digital':'💻','fibre':'💻',
-        'capteur':'📡','iot':'📡','objet':'📡',
-        'donnee':'📊','data':'📊','open':'📊',
-        'smart':'📱','ville':'🏙️','urbain':'🏙️',
-        'environnement':'🌿','biodiver':'🌿',
-        'climat':'🌡️','meteo':'🌡️',
-        'stationnement':'🅿️','parking':'🅿️',
-        'reseau':'🌐','telecom':'📶','infrastr':'🌐',
-        'voirie':'🛣️','route':'🛣️',
-        'agri':'🌾','agricul':'🌾',
-        'sante':'🏥','soin':'🏥',
-        'touris':'🏖️','culture':'🎭',
-        'educa':'🎓','ecole':'🎓',
-        'gestion':'📋','pilotage':'📋'
-    };
-    function getCasEmoji(name) {
-        var lower = (name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        for (var key in CAS_EMOJI) { if (lower.indexOf(key) !== -1) return CAS_EMOJI[key]; }
-        return '📋';
+    /* ---------- Emojis cas d'usage ----------
+       Fournis par l'API (source unique : app/core/emojis.py — emoji saisi dans
+       Grist, sinon table de référence, sinon emoji du thème). Renvoie du HTML
+       ÉCHAPPÉ : la valeur vient d'une cellule Grist modifiable. */
+    function getCasEmoji(cu) {
+        var table = (allData && allData.filtres.cas_usages_emojis) || {};
+        var nom = (cu && typeof cu === 'object') ? cu.nom : cu;
+        var emoji = (cu && typeof cu === 'object' && cu.emoji) ? cu.emoji : (table[nom] || '📋');
+        return esc(String(emoji));
     }
 
     /* ---------- State ---------- */
@@ -52,19 +44,31 @@
     var avancementSteps = [''];
     var FILTER_IDS = ['f-couverture','f-statut','f-domaine','f-connectivite'];
 
-    /* ---------- Onglets ---------- */
-    document.querySelectorAll('.tab-btn').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-            document.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.remove('active'); });
-            document.querySelectorAll('.tab-content').forEach(function(c) { c.classList.remove('active'); });
-            btn.classList.add('active');
-            document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-            if (btn.dataset.tab === 'general' && map) setTimeout(function() { map.invalidateSize(); }, 100);
-            if (btn.dataset.tab === 'ma-collectivite' && allData) initMaCollectivite();
+    /* ---------- Onglets ----------
+       Rôles ARIA tablist/tab (annoncés aux lecteurs d'écran). Navigation
+       clavier identique à la version déployée : les deux onglets restent dans
+       l'ordre de tabulation (pas de tabindex itinérant, non approuvé — voir
+       ECARTS_UX_V1_V2 §2). */
+    var onglets = Array.prototype.slice.call(document.querySelectorAll('.tab-btn'));
+    function activerOnglet(btn) {
+        onglets.forEach(function(b) {
+            b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
         });
+        document.querySelectorAll('.tab-content').forEach(function(c) { c.classList.remove('active'); });
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+        if (btn.dataset.tab === 'general' && map) setTimeout(function() { map.invalidateSize(); }, 100);
+        if (btn.dataset.tab === 'ma-collectivite' && allData) initMaCollectivite();
+    }
+    onglets.forEach(function(btn) {
+        btn.addEventListener('click', function() { activerOnglet(btn); });
     });
 
     /* ---------- Carte ---------- */
+    /* Serveur de tuiles OpenStreetMap (sans sous-domaines a/b/c, dépréciés) */
+    var TUILES_OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
     var TARGET_SCALE = 32000000;      // échelle cartographique cible : 1:32 000 000
     var FRANCE_CENTER = [46.7, 2.4];
     // Zoom Web Mercator donnant l'échelle voulue à une latitude donnée (96 dpi)
@@ -79,30 +83,98 @@
     function initMap() {
         // zoomSnap:0 → autorise un zoom fractionnaire (échelle précise)
         map = L.map('map', { zoomSnap: 0, zoomDelta: 0.5 });
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        L.tileLayer(TUILES_OSM, {
             attribution: '&copy; OpenStreetMap', maxZoom: 18
         }).addTo(map);
         L.control.scale({ metric: true, imperial: false, maxWidth: 150 }).addTo(map);
         markersLayer = L.layerGroup().addTo(map);
+        /* Chaque marqueur porte son nombre de projets : rayon recalculé au zoom */
+        map.on('zoomend', function() {
+            markersLayer.eachLayer(function(l) {
+                if (l.nbProjets) l.setRadius(rayonMarqueur(l.nbProjets));
+            });
+        });
         applyFranceScale();
     }
 
-    /* ---------- Chargement ---------- */
-    async function loadData() {
+    /* ---------- Chargement ----------
+       Le statut HTTP est vérifié AVANT de lire le corps. En cas d'erreur, un
+       message adapté s'affiche (lien de reconnexion si la session a expiré,
+       bouton « Réessayer » sinon) et allData reste null : les filtres n'ont
+       alors rien à recalculer. */
+    var MESSAGES_CHARGEMENT = {
+        401: 'Votre session a expiré. Reconnectez-vous pour afficher la cartographie.',
+        429: 'Trop de requêtes en peu de temps. Réessayez dans une minute.',
+        defaut: 'Le service est momentanément indisponible. Réessayez dans quelques instants.'
+    };
+    var overlayChargement = document.getElementById('loading-overlay');
+    var contenuChargement = overlayChargement.innerHTML;
+
+    /* « Réessayer » détruit le bouton qui avait le focus : après un nouvel
+       essai lancé par ce bouton, le focus est rendu à l'élément utile
+       (nouveau bouton, lien de reconnexion, ou onglet actif) — seulement s'il
+       a été perdu, pour ne jamais le voler à qui a tabulé ailleurs. */
+    function rendreLeFocus(element) {
+        var actif = document.activeElement;
+        if (element && (!actif || actif === document.body)) element.focus();
+    }
+
+    function afficherErreurChargement(statut, relance) {
+        var h = '<div class="card carte-erreur" role="alert">' +
+            '<p class="carte-erreur-texte">' + esc(MESSAGES_CHARGEMENT[statut] || MESSAGES_CHARGEMENT.defaut) + '</p>' +
+            '<div class="btn-group">';
+        if (statut === 401) {
+            h += '<a href="/login" class="btn btn-primary">Se reconnecter</a>';
+        } else {
+            h += '<button type="button" class="btn btn-primary" id="carte-reessayer">Réessayer</button>';
+        }
+        h += '</div></div>';
+        mainContent.style.display = 'none';
+        overlayChargement.innerHTML = h;
+        overlayChargement.style.display = '';
+        var bouton = document.getElementById('carte-reessayer');
+        if (bouton) bouton.addEventListener('click', function() { loadData(true); });
+        if (relance) rendreLeFocus(overlayChargement.querySelector('.btn'));
+    }
+
+    function donneesValides(d) {
+        return !!(d && d.filtres && Array.isArray(d.collectivites));
+    }
+
+    /* relance : chargement relancé par le bouton « Réessayer » (jamais au
+       premier chargement : la page ne prend pas le focus d'elle-même) */
+    async function loadData(relance) {
+        overlayChargement.innerHTML = contenuChargement;
+        overlayChargement.style.display = '';
+        var donnees = null, statut = 0;
         try {
-            var resp = await fetch('/api/cartographie/donnees');
-            allData = await resp.json();
-            document.getElementById('loading-overlay').style.display = 'none';
-            document.getElementById('main-content').style.display = '';
+            var resp = await fetch('/api/cartographie/donnees', { headers: { 'Accept': 'application/json' } });
+            statut = resp.status;
+            if (resp.ok) donnees = await resp.json();
+        } catch(e) {
+            donnees = null;  /* réseau injoignable ou corps illisible */
+        }
+        if (!donneesValides(donnees)) {
+            /* 200 au corps inattendu : message générique */
+            afficherErreurChargement(statut === 200 ? 0 : statut, relance);
+            return;
+        }
+        try {
+            allData = donnees;
+            overlayChargement.style.display = 'none';
+            mainContent.style.display = '';
+            statutColors = {};
             (allData.filtres.statuts || []).forEach(function(s, i) {
                 statutColors[s] = PIE_COLORS[i % PIE_COLORS.length];
             });
             initFilters();
             applyFilters();
             setTimeout(function() { map.invalidateSize(); }, 150);
+            /* Contenu visible : il peut recevoir le focus */
+            if (relance) rendreLeFocus(document.querySelector('.tab-btn.active'));
         } catch(e) {
-            document.getElementById('loading-overlay').innerHTML =
-                '<p style="color:#dc2626;font-size:1.1rem;">Erreur lors du chargement des données.</p>';
+            allData = null;
+            afficherErreurChargement(0, relance);
         }
     }
 
@@ -132,7 +204,7 @@
         casUsages.forEach(function(cu) {
             var lbl = document.createElement('label');
             lbl.className = 'cas-check-item';
-            lbl.innerHTML = '<input type="checkbox" value="' + esc(cu) + '"><span class="cas-emoji">' + getCasEmoji(cu) + '</span><span>' + esc(cu) + '</span>';
+            lbl.innerHTML = '<input type="checkbox" value="' + escAttr(cu) + '"><span class="cas-emoji">' + getCasEmoji(cu) + '</span><span>' + esc(cu) + '</span>';
             lbl.querySelector('input').addEventListener('change', applyFilters);
             checks.appendChild(lbl);
         });
@@ -143,6 +215,7 @@
         var label = document.getElementById('av-slider-label');
         var idx = parseInt(slider.value);
         label.textContent = avancementSteps[idx] || 'Tous';
+        slider.setAttribute('aria-valuetext', label.textContent);
         var color = AVANCEMENT_COLORS[avancementSteps[idx]] || 'var(--gray-500)';
         label.style.color = idx > 0 ? color : '';
         label.style.fontWeight = idx > 0 ? '700' : '';
@@ -172,8 +245,22 @@
         applyFilters();
     });
 
+    /* Filtre en cascade : le thème choisi restreint la liste des cas d'usage
+       (les cas masqués sont aussi décochés pour ne pas filtrer en silence) */
+    function syncCasUsageChecks() {
+        var theme = document.getElementById('f-domaine').value;
+        var themesParCas = (allData && allData.filtres.cas_usages_themes) || {};
+        document.querySelectorAll('#cas-usage-checks .cas-check-item').forEach(function(lbl) {
+            var cb = lbl.querySelector('input');
+            var visible = FiltresRestitution.casVisible(cb.value, theme, themesParCas);
+            lbl.style.display = visible ? '' : 'none';
+            if (!visible) cb.checked = false;
+        });
+    }
+
     function applyFilters() {
         if (!allData) return;
+        syncCasUsageChecks();
         var fCouv = document.getElementById('f-couverture').value;
         var fStat = document.getElementById('f-statut').value;
         var fDom  = document.getElementById('f-domaine').value;
@@ -184,35 +271,9 @@
             checkedCas.push(cb.value);
         });
 
-        var filtered = [];
-        allData.collectivites.forEach(function(c) {
-            if (fCouv && c.couverture !== fCouv) return;
-            if (fStat && c.statut !== fStat) return;
-
-            var projets = c.projets;
-            if (fDom || fConn || fAv || checkedCas.length) {
-                projets = projets.filter(function(p) {
-                    if (fDom && p.domaine.indexOf(fDom) === -1) return false;
-                    if (fConn && p.connectivite.indexOf(fConn) === -1) return false;
-                    if (fAv && p.avancement !== fAv) return false;
-                    if (checkedCas.length) {
-                        var ok = p.cas_usages.some(function(cu) {
-                            var nom = typeof cu === 'object' ? cu.nom : cu;
-                            return checkedCas.indexOf(nom) !== -1;
-                        });
-                        if (!ok) return false;
-                    }
-                    return true;
-                });
-                if (projets.length === 0) return;
-            }
-
-            filtered.push({
-                id: c.id, nom: c.nom, statut: c.statut, couverture: c.couverture,
-                dep: c.dep, reg: c.reg, lat: c.lat, lng: c.lng,
-                adresse: c.adresse, siren: c.siren, site_web: c.site_web,
-                nb_projets: projets.length, projets: projets
-            });
+        var filtered = FiltresRestitution.filtrerCollectivites(allData.collectivites, {
+            couverture: fCouv, statut: fStat, domaine: fDom, connectivite: fConn,
+            avancement: fAv, cas: checkedCas
         });
 
         updateStats(filtered);
@@ -229,6 +290,7 @@
         document.querySelectorAll('#cas-usage-checks input').forEach(function(cb) { cb.checked = false; });
 
         if (!allData) return;
+        syncCasUsageChecks();
         var filtered = allData.collectivites.filter(function(c) { return c.nom === collName; });
         filtered = filtered.map(function(c) {
             return {
@@ -248,27 +310,37 @@
     }
 
     /* ---------- Modale projet ---------- */
-    function openProjetModal(projetId) {
+    function openProjetModal(projetId, retourCollIds, collOrigineId) {
         if (!allData) return;
         var projet = null, coll = null;
         allData.collectivites.forEach(function(c) {
             c.projets.forEach(function(p) {
-                if (p.id === projetId && !projet) { projet = p; coll = c; }
+                if (p.id !== projetId) return;
+                /* Projet porté par plusieurs collectivités : celle d'où l'on vient */
+                if (!projet || c.id === collOrigineId) { projet = p; coll = c; }
             });
         });
         if (!projet) return;
 
         var h = '';
-        /* Header */
+        /* Retour à l'aperçu de la collectivité (ouvert depuis la carte) */
+        if (retourCollIds && retourCollIds.length) {
+            h += '<button type="button" class="modal-retour" id="modal-retour">‹ Retour à ' +
+                (retourCollIds.length > 1 ? 'la liste des collectivités' : esc(coll.nom)) + '</button>';
+        }
+        /* En-tête : l'avancement passe sous le titre (plus de badge contre la croix) */
         h += '<div class="modal-header-row">';
-        if (coll.url_logo) h += '<img src="' + esc(coll.url_logo) + '" alt="" class="modal-coll-logo">';
+        if (urlSure(coll.url_logo)) h += '<img src="' + escAttr(coll.url_logo) + '" alt="" class="modal-coll-logo">';
         h += '<div class="modal-header-text">';
         h += '<h2 class="modal-title">' + esc(projet.nom) + '</h2>';
         h += '<span class="modal-subtitle">' + esc(coll.nom);
         if (coll.dep) h += ' — ' + esc(coll.dep);
         h += '</span>';
+        if (projet.avancement) {
+            h += '<span class="apercu-projet-avancement">' + jaugeHtml(projet.avancement) +
+                '<span class="badge">' + esc(projet.avancement) + '</span></span>';
+        }
         h += '</div>';
-        if (projet.avancement) h += '<span class="badge modal-badge">' + esc(projet.avancement) + '</span>';
         h += '</div>';
 
         /* Infos */
@@ -283,7 +355,7 @@
 
         /* Domaines */
         if (projet.domaine && projet.domaine.length) {
-            h += '<div class="modal-section"><span class="modal-section-title">Thèmes</span>';
+            h += '<div class="modal-section"><span class="modal-section-title">Thèmes de cas d\'usage</span>';
             h += '<div class="domain-chips">';
             projet.domaine.forEach(function(d) { h += '<span class="domain-chip">' + esc(d) + '</span>'; });
             h += '</div></div>';
@@ -293,10 +365,8 @@
         if (projet.cas_usages && projet.cas_usages.length) {
             h += '<div class="modal-section"><span class="modal-section-title">Cas d\'usage</span>';
             h += '<div class="modal-pills">';
-            projet.cas_usages.forEach(function(cu) {
-                var nom = typeof cu === 'object' ? cu.nom : cu;
-                if (nom) h += '<span class="cas-usage-pill">' + getCasEmoji(nom) + ' ' + esc(nom) + '</span>';
-            });
+            /* Nom propre au projet et avancement de chaque usage (BDD_UsagesProjets) */
+            projet.cas_usages.forEach(function(cu) { h += casPillHtml(cu, true); });
             h += '</div></div>';
         }
 
@@ -305,7 +375,7 @@
             h += '<div class="modal-section"><span class="modal-section-title">Partenaires</span><ul class="modal-list">';
             projet.partenaires.forEach(function(pa) {
                 h += '<li>' + esc(pa.nom || '');
-                if (pa.role) h += ' <span class="modal-role">(' + esc(typeof pa.role === 'string' ? pa.role : '') + ')</span>';
+                if (typeof pa.role === 'string' && pa.role) h += ' <span class="modal-role">(' + esc(pa.role) + ')</span>';
                 h += '</li>';
             });
             h += '</ul></div>';
@@ -323,66 +393,208 @@
             h += '<div class="modal-section"><span class="modal-section-title">Documents</span><ul class="modal-list">';
             projet.documents.forEach(function(d) {
                 h += '<li>' + esc(d.titre || '');
-                if (d.type) h += ' <span class="modal-role">(' + esc(d.type) + ')</span>';
+                if (typeof d.type === 'string' && d.type) h += ' <span class="modal-role">(' + esc(d.type) + ')</span>';
                 h += '</li>';
             });
             h += '</ul></div>';
         }
 
-        document.getElementById('modal-body').innerHTML = h;
-        document.getElementById('projet-modal').style.display = 'flex';
+        afficherModale(h);
+        var retour = document.getElementById('modal-retour');
+        if (retour) retour.addEventListener('click', function() {
+            openCollModal(retourCollIds, dernierApercu ? dernierApercu.retenus : null);
+        });
     }
 
-    function openCollProjetsModal(collName) {
-        if (!allData) return;
-        var coll = allData.collectivites.find(function(c) { return c.nom === collName; });
-        if (!coll || !coll.projets.length) return;
-        if (coll.projets.length === 1) { openProjetModal(coll.projets[0].id); return; }
+    /* ---------- Aperçu d'une (ou de plusieurs) collectivité(s) — clic carte ----------
+       Toujours affiché, même pour un seul projet : identité de la collectivité,
+       puis chaque projet en carte verticale (nom, avancement, thèmes, cas d'usage)
+       — aucun élément ne se partage une ligne, donc aucun chevauchement. */
+    function collParId(id) {
+        for (var i = 0; i < allData.collectivites.length; i++) {
+            if (allData.collectivites[i].id === id) return allData.collectivites[i];
+        }
+        return null;
+    }
 
-        var h = '<div class="modal-header-row">';
-        if (coll.url_logo) h += '<img src="' + esc(coll.url_logo) + '" alt="" class="modal-coll-logo">';
+    /* Rang de maturité (0 = non renseigné, 1..5) — échelle fournie par l'API */
+    function niveauAvancement(av) {
+        var echelle = (allData && allData.filtres.echelle_avancement) || [];
+        return echelle.indexOf(av) + 1;
+    }
+
+    function jaugeHtml(av) {
+        return '<span class="avancement-jauge niveau-' + niveauAvancement(av) + '" aria-hidden="true"><span></span></span>';
+    }
+
+    function casPillHtml(cu, avecAvancement) {
+        var nom = typeof cu === 'object' ? cu.nom : cu;
+        if (!nom) return '';
+        var nomUsage = (typeof cu === 'object' && cu.nom_usage) ? cu.nom_usage : '';
+        var av = (avecAvancement && typeof cu === 'object' && cu.avancement) ? cu.avancement : '';
+        /* esc() n'échappe pas les guillemets : indispensable dans un attribut */
+        return '<span class="cas-usage-pill"' +
+            (nomUsage ? ' title="' + escAttr(nom) + '"' : '') + '>' +
+            getCasEmoji(cu) + ' ' + esc(nomUsage || nom) +
+            (av ? ' <small>· ' + esc(av) + '</small>' : '') + '</span>';
+    }
+
+    /* retenus : ids des projets qui passent les filtres actifs (null = tous) */
+    function collectiviteHtml(coll, niveauTitre, retenus) {
+        var h = '<section class="apercu-coll">';
+        h += '<div class="modal-header-row">';
+        if (urlSure(coll.url_logo)) h += '<img src="' + escAttr(coll.url_logo) + '" alt="" class="modal-coll-logo">';
         h += '<div class="modal-header-text">';
-        h += '<h2 class="modal-title">' + esc(coll.nom) + '</h2>';
-        h += '<span class="modal-subtitle">' + coll.projets.length + ' projet(s)';
-        if (coll.dep) h += ' — ' + esc(coll.dep);
-        h += '</span></div></div>';
+        h += '<' + niveauTitre + ' class="modal-title">' + esc(coll.nom) + '</' + niveauTitre + '>';
+        var sous = [];
+        if (coll.statut) sous.push(esc(coll.statut));
+        if (coll.dep) sous.push(esc(coll.dep) + (coll.reg ? ' (' + esc(coll.reg) + ')' : ''));
+        if (sous.length) h += '<span class="modal-subtitle">' + sous.join(' · ') + '</span>';
+        h += '</div></div>';
 
-        h += '<div class="modal-projets-list">';
-        coll.projets.forEach(function(p) {
-            h += '<a href="#" class="modal-projet-row" data-pid="' + p.id + '">';
-            h += '<strong>' + esc(p.nom) + '</strong>';
-            var tags = [];
-            if (p.avancement) tags.push(p.avancement);
-            if (p.domaine && p.domaine.length) tags = tags.concat(p.domaine);
-            if (tags.length) {
-                h += '<span class="modal-projet-tags">';
-                tags.forEach(function(t) { h += '<span class="domain-chip">' + esc(t) + '</span>'; });
+        /* Identité : seulement les champs renseignés */
+        var infos = [];
+        if (coll.couverture) infos.push(['Couverture', esc(coll.couverture)]);
+        if (coll.adresse) infos.push(['Adresse', esc(coll.adresse)]);
+        if (urlSure(coll.site_web)) {
+            infos.push(['Site web', '<a href="' + escAttr(coll.site_web) +
+                '" target="_blank" rel="noopener noreferrer">' + esc(coll.site_web.replace(/^https?:\/\//i, '')) + '</a>']);
+        }
+        if (infos.length) {
+            h += '<div class="modal-meta-grid apercu-infos">';
+            infos.forEach(function(i) {
+                h += '<div class="modal-meta-item"><span class="modal-meta-label">' + i[0] + '</span><span>' + i[1] + '</span></div>';
+            });
+            h += '</div>';
+        }
+
+        /* Résumé puis projets — tous les projets (aperçu complet) ; avec des
+           filtres actifs, ceux qui y répondent d'abord, les autres atténués */
+        var nbCas = 0;
+        coll.projets.forEach(function(p) { nbCas += (p.cas_usages || []).length; });
+        var dansFiltre = function(p) { return !retenus || retenus.indexOf(p.id) !== -1; };
+        var nbRetenus = coll.projets.filter(dansFiltre).length;
+        h += '<div class="apercu-resume">' + coll.projets.length + ' projet' + (coll.projets.length > 1 ? 's' : '') +
+            ' · ' + nbCas + ' cas d\'usage</div>';
+        if (nbRetenus < coll.projets.length) {
+            h += '<p class="apercu-filtre">Filtres actifs : ' + nbRetenus + ' projet(s) sur ' +
+                coll.projets.length + ' y répondent (les autres sont atténués).</p>';
+        }
+        var projetsTries = coll.projets.filter(dansFiltre).concat(
+            coll.projets.filter(function(p) { return !dansFiltre(p); }));
+        h += '<div class="apercu-projets">';
+        projetsTries.forEach(function(p) {
+            h += '<a href="#" class="apercu-projet' + (dansFiltre(p) ? '' : ' hors-filtre') +
+                '" data-pid="' + p.id + '" data-coll="' + coll.id + '">';
+            h += '<span class="apercu-projet-titre">' + esc(p.nom) + '</span>';
+            h += '<span class="apercu-projet-avancement">' + jaugeHtml(p.avancement) +
+                '<span>' + (p.avancement ? esc(p.avancement) : 'Avancement non renseigné') + '</span></span>';
+            if (p.domaine && p.domaine.length) {
+                h += '<span class="domain-chips">';
+                p.domaine.forEach(function(d) { h += '<span class="domain-chip">' + esc(d) + '</span>'; });
                 h += '</span>';
             }
+            if (p.cas_usages && p.cas_usages.length) {
+                h += '<span class="modal-pills">';
+                p.cas_usages.forEach(function(cu) { h += casPillHtml(cu, true); });
+                h += '</span>';
+            }
+            h += '<span class="apercu-voir">Voir le détail du projet ›</span>';
             h += '</a>';
         });
-        h += '</div>';
+        h += '</div></section>';
+        return h;
+    }
 
-        document.getElementById('modal-body').innerHTML = h;
-        document.getElementById('projet-modal').style.display = 'flex';
+    /* Modale accessible (role=dialog) : focus posé sur le cadre à l'ouverture,
+       Tab bouclé dans la modale, focus rendu à l'élément d'origine à la
+       fermeture. Le titre affiché nomme la modale (aria-labelledby). */
+    var modale = document.getElementById('projet-modal');
+    var cadreModale = modale.querySelector('.modal-card');
+    var origineFocus = null;
 
-        document.querySelectorAll('.modal-projet-row').forEach(function(el) {
+    function modaleOuverte() { return modale.style.display !== 'none'; }
+
+    function afficherModale(h) {
+        var body = document.getElementById('modal-body');
+        /* Navigation interne (aperçu ↔ détail) : on garde l'origine initiale */
+        if (!modaleOuverte()) origineFocus = document.activeElement;
+        body.innerHTML = h;
+        var titre = body.querySelector('.modal-title');
+        if (titre) titre.id = 'modal-titre';
+        /* Logo introuvable : on le masque plutôt qu'afficher une image cassée */
+        body.querySelectorAll('img.modal-coll-logo').forEach(function(img) {
+            img.addEventListener('error', function() { img.style.display = 'none'; });
+        });
+        modale.style.display = 'flex';
+        document.body.classList.add('modale-ouverte');
+        cadreModale.scrollTop = 0;
+        cadreModale.focus();
+    }
+
+    function fermerModale() {
+        if (!modaleOuverte()) return;
+        modale.style.display = 'none';
+        document.body.classList.remove('modale-ouverte');
+        var origine = origineFocus;
+        origineFocus = null;
+        if (origine && origine !== document.body && document.contains(origine) &&
+            typeof origine.focus === 'function') {
+            // Sans défilement : la page reste là où l'utilisateur l'a laissée
+            origine.focus({ preventScroll: true });
+        }
+    }
+
+    function focusablesModale() {
+        var liste = cadreModale.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]),' +
+            ' select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+        return Array.prototype.filter.call(liste, function(el) { return el.offsetParent !== null; });
+    }
+
+    var dernierApercu = null;  /* pour « ‹ Retour à … » depuis le détail projet */
+
+    function openCollModal(collIds, retenus) {
+        if (!allData) return;
+        var colls = collIds.map(collParId).filter(Boolean);
+        if (!colls.length) return;
+        dernierApercu = { ids: collIds, retenus: retenus || null };
+        var h = '';
+        if (colls.length > 1) {
+            /* Collectivités au même emplacement (marqueurs superposés) */
+            h += '<h2 class="modal-title apercu-groupe-titre">' + colls.length + ' collectivités à cet endroit</h2>';
+            colls.forEach(function(c) { h += collectiviteHtml(c, 'h3', retenus); });
+        } else {
+            h += collectiviteHtml(colls[0], 'h2', retenus);
+        }
+        afficherModale(h);
+        document.querySelectorAll('#modal-body .apercu-projet').forEach(function(el) {
             el.addEventListener('click', function(e) {
                 e.preventDefault();
-                openProjetModal(parseInt(el.dataset.pid));
+                openProjetModal(parseInt(el.dataset.pid), collIds, parseInt(el.dataset.coll));
             });
         });
     }
 
-    /* Fermer la modale */
-    document.getElementById('modal-close').addEventListener('click', function() {
-        document.getElementById('projet-modal').style.display = 'none';
-    });
-    document.getElementById('projet-modal').addEventListener('click', function(e) {
-        if (e.target === this) this.style.display = 'none';
+    /* Fermer la modale (croix, clic sur le fond, Échap) ; Tab reste dedans */
+    document.getElementById('modal-close').addEventListener('click', fermerModale);
+    modale.addEventListener('click', function(e) {
+        if (e.target === modale) fermerModale();
     });
     document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape') document.getElementById('projet-modal').style.display = 'none';
+        if (!modaleOuverte()) return;
+        if (e.key === 'Escape') { fermerModale(); return; }
+        if (e.key !== 'Tab') return;
+        var focusables = focusablesModale();
+        var actif = document.activeElement;
+        if (!focusables.length) { e.preventDefault(); cadreModale.focus(); return; }
+        var premier = focusables[0], dernier = focusables[focusables.length - 1];
+        if (!cadreModale.contains(actif)) {
+            e.preventDefault(); premier.focus();
+        } else if (e.shiftKey && (actif === premier || actif === cadreModale)) {
+            e.preventDefault(); dernier.focus();
+        } else if (!e.shiftKey && actif === dernier) {
+            e.preventDefault(); premier.focus();
+        }
     });
 
     /* ---------- Stats ---------- */
@@ -405,31 +617,79 @@
     }
 
     /* ---------- Carte (hover + couleurs par type + clic filtre) ---------- */
+    /* Rayon d'un marqueur : selon le nombre de projets ET le zoom (vue France
+       très dézoomée = petits points, pour limiter les recouvrements) */
+    function rayonMarqueur(nbProjets) {
+        var zoom = map ? map.getZoom() : 5;
+        var facteur = zoom < 5 ? 0.8 : (zoom < 7 ? 1 : 1.3);
+        return Math.min(5 + nbProjets * 1.5, 14) * facteur;
+    }
+
+    function infobulleCollectivite(c) {
+        var h = '<strong>' + esc(c.nom) + '</strong>';
+        var sous = [];
+        if (c.statut) sous.push(esc(c.statut));
+        if (c.dep) sous.push(esc(c.dep));
+        if (sous.length) h += '<br><span class="infobulle-sous">' + sous.join(' · ') + '</span>';
+        h += '<ul class="infobulle-projets">';
+        c.projets.slice(0, 3).forEach(function(p) {
+            h += '<li>' + esc(p.nom) + (p.avancement ? ' <em>— ' + esc(p.avancement) + '</em>' : '') + '</li>';
+        });
+        if (c.projets.length > 3) h += '<li><em>+ ' + (c.projets.length - 3) + ' autre(s) projet(s)</em></li>';
+        h += '</ul>';
+        return h;
+    }
+
     function updateMap(filtered) {
         markersLayer.clearLayers();
-        var bounds = [];
+        /* Collectivités au MÊME emplacement (coordonnées identiques, ex. repli
+           sur la préfecture) : un seul marqueur, sinon une seule serait cliquable */
+        var groupes = {}, ordre = [];
         filtered.forEach(function(c) {
             // N'afficher que les collectivités reliées à au moins un projet
-            if (c.lat && c.lng && c.nb_projets > 0) {
-                var color = statutColors[c.statut] || '#43bfb5';
-                var tooltipContent = '<strong>' + esc(c.nom) + '</strong><br>' +
-                    (c.statut ? esc(c.statut) + '<br>' : '') +
-                    c.nb_projets + ' projet(s)';
-
-                var marker = L.circleMarker([c.lat, c.lng], {
-                    radius: Math.min(6 + c.nb_projets * 2, 18),
-                    fillColor: color, color: color,
-                    weight: 2, opacity: 1, fillOpacity: 0.75
+            if (!(c.lat && c.lng && c.nb_projets > 0)) return;
+            var cle = c.lat.toFixed(5) + ',' + c.lng.toFixed(5);
+            if (!groupes[cle]) { groupes[cle] = []; ordre.push(cle); }
+            groupes[cle].push(c);
+        });
+        var marqueurs = ordre.map(function(cle) {
+            var colls = groupes[cle];
+            var nb = colls.reduce(function(s, c) { return s + c.nb_projets; }, 0);
+            return { colls: colls, nb: nb };
+        });
+        /* Les plus gros d'abord : les petits restent visibles et cliquables dessus */
+        marqueurs.sort(function(a, b) { return b.nb - a.nb; });
+        marqueurs.forEach(function(m) {
+            var c0 = m.colls[0];
+            var memeType = m.colls.every(function(c) { return c.statut === c0.statut; });
+            var color = memeType ? (statutColors[c0.statut] || '#43bfb5') : '#1e2a32';
+            var contenu;
+            if (m.colls.length > 1) {
+                contenu = '<strong>' + m.colls.length + ' collectivités à cet endroit</strong><ul class="infobulle-projets">';
+                m.colls.forEach(function(c) {
+                    contenu += '<li>' + esc(c.nom) + ' <em>— ' + c.nb_projets + ' projet(s)</em></li>';
                 });
-                marker.bindTooltip(tooltipContent, { direction: 'top', offset: [0, -8] });
-                (function(collData) {
-                    marker.on('click', function() {
-                        openCollProjetsModal(collData.nom);
-                    });
-                })(c);
-                markersLayer.addLayer(marker);
-                bounds.push([c.lat, c.lng]);
+                contenu += '</ul>';
+            } else {
+                contenu = infobulleCollectivite(c0);
             }
+            contenu += '<span class="infobulle-aide">Cliquer pour l\'aperçu complet</span>';
+
+            var marker = L.circleMarker([c0.lat, c0.lng], {
+                radius: rayonMarqueur(m.nb),
+                fillColor: color, color: '#ffffff',
+                weight: 1.5, opacity: 1, fillOpacity: 0.85
+            });
+            marker.nbProjets = m.nb;
+            marker.bindTooltip(contenu, {
+                direction: 'top', offset: [0, -6], className: 'carte-infobulle'
+            });
+            var ids = m.colls.map(function(c) { return c.id; });
+            /* Projets visibles avec les filtres actifs (mis en avant dans l'aperçu) */
+            var retenus = [];
+            m.colls.forEach(function(c) { c.projets.forEach(function(p) { retenus.push(p.id); }); });
+            marker.on('click', function() { openCollModal(ids, retenus); });
+            markersLayer.addLayer(marker);
         });
         // Cadrage : ne tenir compte que des points métropolitains, sinon les
         // collectivités d'outre-mer (Réunion, Antilles, Guyane…) étireraient la
@@ -575,8 +835,6 @@
         });
     }
 
-    function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-
     /* ---------- Ma Collectivité ---------- */
     function initMaCollectivite() {
         if (!allData) return;
@@ -604,8 +862,8 @@
 
         var h = '<div class="card">';
         h += '<div class="coll-detail-header-row">';
-        if (coll.url_logo) {
-            h += '<img src="' + esc(coll.url_logo) + '" alt="" class="coll-logo">';
+        if (urlSure(coll.url_logo)) {
+            h += '<img src="' + escAttr(coll.url_logo) + '" alt="" class="coll-logo">';
         }
         h += '<div class="coll-detail-header-text">';
         h += '<h2 style="margin:0;padding:0;border:none;">' + esc(coll.nom) + '</h2>';
@@ -623,9 +881,9 @@
                 h += '<span class="coll-info-value">' + esc(String(item[1])) + '</span></div>';
             }
         });
-        if (coll.site_web) {
+        if (urlSure(coll.site_web)) {
             h += '<div class="coll-info-item"><span class="coll-info-label">Site web</span>';
-            h += '<a href="' + esc(coll.site_web) + '" target="_blank" class="coll-info-value" style="color:var(--fnccr-teal)">' + esc(coll.site_web) + '</a></div>';
+            h += '<a href="' + escAttr(coll.site_web) + '" target="_blank" rel="noopener noreferrer" class="coll-info-value" style="color:var(--fnccr-teal)">' + esc(coll.site_web) + '</a></div>';
         }
         h += '</div>';
 
@@ -679,7 +937,7 @@
                     dragging: false, scrollWheelZoom: false,
                     doubleClickZoom: false, touchZoom: false
                 }).setView([coll.lat, coll.lng], 12);
-                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(collMiniMap);
+                L.tileLayer(TUILES_OSM, { maxZoom: 18 }).addTo(collMiniMap);
                 L.marker([coll.lat, coll.lng]).addTo(collMiniMap);
             }, 100);
         }

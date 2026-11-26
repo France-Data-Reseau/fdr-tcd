@@ -4,6 +4,11 @@ Anti-IDOR centralisé (B2) : ``require_collectivite_ownership`` sur GET ET
 POST — un Éditeur hors périmètre reçoit 404. La création est ouverte aux
 Éditeurs (décision Victor, parité v1) : les administrateurs sont notifiés
 et valident le rattachement via la console admin.
+
+L'enregistrement géocode la fiche (création, adresse modifiée, coordonnées
+absentes) et stocke latitude/longitude — voir ``CollectiviteService``. Les
+routes restent synchrones : le géocodage (asynchrone) est exécuté sur la
+boucle de l'application depuis leur thread de travail.
 """
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request

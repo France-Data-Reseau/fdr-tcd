@@ -1,5 +1,12 @@
 # 09. Renommage des colonnes Grist — extract et proposition
 
+> **Historique, appliqué.** Le renommage décrit ci-dessous a été réalisé : les noms
+> de colonnes utilisés par l'application sont ceux de `app/repositories/types.py` et
+> de `SCHEMA_ATTENDU` (`scripts/check_grist_schema.py`), qui font foi. La table
+> `BDD_Contacts` a depuis été retirée, et `BDD_UsagesProjets` et `BDD_Regions`
+> ajoutées. `COORDINATION_V1_RENOMMAGE.md` est hors dépôt. Ce document est conservé
+> pour la trace de la correspondance entre anciens et nouveaux noms.
+
 > Prépare la tâche différée n°1 (nettoyage des noms de colonnes). Extract de
 > l'état RÉEL au 2026-06-13 (via `scripts/extract_colonnes.py`, lecture seule)
 > + proposition d'identifiants plus propres et cohérents.
